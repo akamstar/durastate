@@ -184,7 +184,10 @@ func (i *Instance) Stop(ctx context.Context) StopReport { return i.stopWith(ctx,
 
 // stopWith stops the instance, sharing stop_command runs through g.
 func (i *Instance) stopWith(ctx context.Context, g *stopGroup) StopReport {
-	r, _ := i.send(command{kind: cmdStop, ctx: ctx, group: g})
+	r, ok := i.send(command{kind: cmdStop, ctx: ctx, group: g})
+	if !ok {
+		g.join() // closed: never hold the other members back
+	}
 	return r
 }
 
@@ -202,7 +205,10 @@ func (i *Instance) Update(svc *config.Service) { i.send(command{kind: cmdUpdate,
 func (i *Instance) Close(ctx context.Context) StopReport { return i.closeWith(ctx, nil) }
 
 func (i *Instance) closeWith(ctx context.Context, g *stopGroup) StopReport {
-	r, _ := i.send(command{kind: cmdClose, ctx: ctx, group: g})
+	r, ok := i.send(command{kind: cmdClose, ctx: ctx, group: g})
+	if !ok {
+		g.join()
+	}
 	<-i.quit
 	return r
 }

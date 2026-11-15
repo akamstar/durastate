@@ -90,6 +90,12 @@ func (m *fakeManager) count() int {
 	return len(m.procs)
 }
 
+func (m *fakeManager) proc(i int) *fakeProc {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.procs[i]
+}
+
 func (m *fakeManager) last() *fakeProc {
 	m.mu.Lock()
 	defer m.mu.Unlock()
