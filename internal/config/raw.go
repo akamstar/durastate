@@ -1,15 +1,22 @@
 package config
 
+import "github.com/akamstar/durastate/internal/events"
+
 // Allowed values for enumerated fields.
 var (
 	restartPolicies = []string{"always", "on-failure", "never"}
 	stopSignals     = []string{"ctrl_break", "sigterm", "sigint", "kill", "none"}
 	channelTypes    = []string{"telegram", "slack", "discord", "webhook"}
-	alertEvents     = []string{
-		"crashed", "crash_loop", "recovered", "start_failed",
-		"config_rejected", "wait_timeout", "daemon_started", "daemon_stopped",
-	}
+	alertEvents     = alertableEvents()
 )
+
+func alertableEvents() []string {
+	var out []string
+	for _, k := range events.Alertable() {
+		out = append(out, string(k))
+	}
+	return out
+}
 
 // The raw* types mirror the YAML file as written. A nil pointer or slice means
 // the field is absent, so defaults can be applied afterwards.
