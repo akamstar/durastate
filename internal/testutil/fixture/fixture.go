@@ -91,6 +91,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 
 	j := &journal{path: o.journal, name: o.name}
+	done := make(chan int, 1)
+	// Handlers first: once "start" is logged, the fixture handles signals.
+	if err := handleSignals(o.onSignal, j, done); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
 	j.log("start", "ppid", os.Getppid(), "depth", o.depth)
 
 	if o.stdout != "" {
@@ -111,11 +117,6 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	done := make(chan int, 1)
-	if err := handleSignals(o.onSignal, j, done); err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 2
-	}
 	if o.depth > 0 && o.children > 0 {
 		spawnChildren(o, j)
 	}

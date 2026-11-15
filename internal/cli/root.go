@@ -2,8 +2,11 @@
 package cli
 
 import (
+	"os"
+
 	"github.com/akamstar/durastate/internal/config"
 	"github.com/akamstar/durastate/internal/paths"
+	"github.com/akamstar/durastate/internal/proc"
 	"github.com/spf13/cobra"
 )
 
@@ -20,6 +23,10 @@ type app struct {
 	paths      paths.Resolver
 	loadOpts   config.Options
 	configFlag string
+
+	// For tests; nil means the real ones.
+	newManager func() (proc.Manager, error)
+	signals    func() (<-chan os.Signal, func())
 }
 
 // NewRootCmd returns the top-level dstate command.
@@ -41,6 +48,7 @@ func newRootCmd(a *app) *cobra.Command {
 		newValidateCmd(a),
 		newConfigCmd(a),
 		newInitCmd(),
+		newRunCmd(a),
 	)
 	return root
 }
