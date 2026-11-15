@@ -23,6 +23,9 @@ type fakeManager struct {
 	startErr  error // returned by the next Start calls while set
 	ignoreSig bool  // new processes ignore graceful signals
 	nextPID   int
+	// onStart, when set, is called for each started process (outside the
+	// lock), e.g. to script a stop_command.
+	onStart func(proc.Spec, *fakeProc)
 }
 
 func (m *fakeManager) Start(spec proc.Spec) (proc.Process, error) {
@@ -35,7 +38,38 @@ func (m *fakeManager) Start(spec proc.Spec) (proc.Process, error) {
 	m.nextPID++
 	p := &fakeProc{pid: 1000 + m.nextPID, done: make(chan struct{}), ignoreSig: m.ignoreSig}
 	m.procs = append(m.procs, p)
+	if hook := m.onStart; hook != nil {
+		m.mu.Unlock()
+		hook(spec, p)
+		m.mu.Lock()
+	}
 	return p, nil
+}
+
+// startsOf counts the processes started with arg0.
+func (m *fakeManager) startsOf(arg0 string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, s := range m.specs {
+		if len(s.Args) > 0 && s.Args[0] == arg0 {
+			n++
+		}
+	}
+	return n
+}
+
+// specsOf returns the specs started with arg0.
+func (m *fakeManager) specsOf(arg0 string) []proc.Spec {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []proc.Spec
+	for _, s := range m.specs {
+		if len(s.Args) > 0 && s.Args[0] == arg0 {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func (m *fakeManager) setStartErr(err error) {

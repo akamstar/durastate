@@ -127,6 +127,7 @@ type command struct {
 	kind  cmdKind
 	ctx   context.Context
 	svc   *config.Service
+	group *stopGroup // shares stop_command runs between instances
 	reply chan StopReport
 }
 
@@ -183,8 +184,11 @@ func (i *Instance) Start() { i.send(command{kind: cmdStart}) }
 
 // Stop stops the instance gracefully and returns when it is stopped.
 // Cancelling ctx kills the process tree at once.
-func (i *Instance) Stop(ctx context.Context) StopReport {
-	r, _ := i.send(command{kind: cmdStop, ctx: ctx})
+func (i *Instance) Stop(ctx context.Context) StopReport { return i.stopWith(ctx, nil) }
+
+// stopWith stops the instance, sharing stop_command runs through g.
+func (i *Instance) stopWith(ctx context.Context, g *stopGroup) StopReport {
+	r, _ := i.send(command{kind: cmdStop, ctx: ctx, group: g})
 	return r
 }
 
@@ -199,8 +203,10 @@ func (i *Instance) Restart(ctx context.Context) StopReport {
 func (i *Instance) Update(svc *config.Service) { i.send(command{kind: cmdUpdate, svc: svc}) }
 
 // Close stops the instance and ends its goroutine. Later calls do nothing.
-func (i *Instance) Close(ctx context.Context) StopReport {
-	r, _ := i.send(command{kind: cmdClose, ctx: ctx})
+func (i *Instance) Close(ctx context.Context) StopReport { return i.closeWith(ctx, nil) }
+
+func (i *Instance) closeWith(ctx context.Context, g *stopGroup) StopReport {
+	r, _ := i.send(command{kind: cmdClose, ctx: ctx, group: g})
 	<-i.quit
 	return r
 }
@@ -255,15 +261,15 @@ func (i *Instance) handle(c command) (StopReport, bool) {
 	case cmdStart:
 		i.start(true)
 	case cmdStop:
-		return i.stop(c.ctx), false
+		return i.stop(c.ctx, c.group), false
 	case cmdRestart:
-		r := i.stop(c.ctx)
+		r := i.stop(c.ctx, c.group)
 		i.start(false)
 		return r, false
 	case cmdUpdate:
 		i.update(c.svc)
 	case cmdClose:
-		return i.stop(c.ctx), true
+		return i.stop(c.ctx, c.group), true
 	}
 	return StopReport{}, false
 }
@@ -342,10 +348,7 @@ func (i *Instance) onCheck(err error) {
 // launch starts the process. A launch failure counts as a crash.
 func (i *Instance) launch() {
 	i.setState(StateStarting)
-	var stdout, stderr io.Writer
-	if i.deps.Output != nil {
-		stdout, stderr = i.deps.Output(i.name)
-	}
+	stdout, stderr := i.output()
 	p, err := i.deps.Manager.Start(proc.Spec{
 		Args:   i.def.Command,
 		Shell:  i.svc.Shell,
@@ -466,21 +469,38 @@ func (i *Instance) onStable() {
 	i.emit(events.Recovered, events.Event{Message: fmt.Sprintf("stable again after %s", down.Round(time.Second))})
 }
 
+func (i *Instance) output() (stdout, stderr io.Writer) {
+	if i.deps.Output == nil {
+		return nil, nil
+	}
+	return i.deps.Output(i.name)
+}
+
 // stop cancels everything scheduled and stops the process tree.
-func (i *Instance) stop(ctx context.Context) StopReport {
+func (i *Instance) stop(ctx context.Context, g *stopGroup) StopReport {
 	i.cancelWake()
 	i.stopStable()
 	if i.waitCancel != nil {
 		i.waitCancel()
 		i.waitCancel = nil
 	}
-	i.gen++
+	i.gen++ // from now on, the exit of the process is not acted upon
+	g.join()
 	prev := i.state
 	var r StopReport
 	if i.proc != nil {
 		i.setState(StateStopping)
 		i.publish()
-		r = stopProcess(ctx, i.deps.Clock, i.proc, i.svc.StopSignal, time.Duration(i.svc.StopTimeout))
+		stdout, stderr := i.output()
+		r = stopProcess(ctx, stopRequest{
+			clock:   i.deps.Clock,
+			manager: i.deps.Manager,
+			process: i.proc,
+			signal:  i.svc.StopSignal,
+			timeout: time.Duration(i.svc.StopTimeout),
+			command: stopCommandSpec(i.svc, i.def, stdout, stderr),
+			group:   g,
+		})
 		st := i.proc.ExitStatus()
 		i.lastExit = &st
 		i.lastStop = &r
@@ -494,6 +514,9 @@ func (i *Instance) stop(ctx context.Context) StopReport {
 			msg = fmt.Sprintf("killed after %s", r.Duration.Round(time.Millisecond))
 		case r.Graceful:
 			msg = fmt.Sprintf("stopped gracefully in %s", r.Duration.Round(time.Millisecond))
+		}
+		if c := r.StopCommand; c != nil && !c.OK() {
+			msg += ", stop_command failed: " + c.describe()
 		}
 		i.emit(events.Stopped, events.Event{Message: msg})
 	}
