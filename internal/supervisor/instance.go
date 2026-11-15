@@ -46,14 +46,10 @@ func (d Deps) withDefaults() Deps {
 		d.Rand = rand.Float64
 	}
 	if d.Checker == nil {
-		d.Checker = noChecker{}
+		d.Checker = NewChecker()
 	}
 	return d
 }
-
-type noChecker struct{}
-
-func (noChecker) Check(context.Context, string) error { return nil }
 
 // Status is a snapshot of an instance.
 type Status struct {
