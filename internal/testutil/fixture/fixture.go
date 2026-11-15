@@ -65,6 +65,7 @@ type options struct {
 	stdout    string
 	stderr    string
 	printEnv  bool
+	printCwd  bool
 }
 
 // Main runs the fixture and returns its exit code.
@@ -84,6 +85,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.stdout, "stdout", "", "line written to stdout at start")
 	fs.StringVar(&o.stderr, "stderr", "", "line written to stderr at start")
 	fs.BoolVar(&o.printEnv, "print-env", false, "write the sorted environment to stdout")
+	fs.BoolVar(&o.printCwd, "print-cwd", false, "write \"cwd=<dir>\" to stdout")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -96,6 +98,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	if o.stderr != "" {
 		_, _ = fmt.Fprintln(stderr, o.stderr)
+	}
+	if o.printCwd {
+		wd, _ := os.Getwd()
+		_, _ = fmt.Fprintln(stdout, "cwd="+wd)
 	}
 	if o.printEnv {
 		env := os.Environ()

@@ -49,6 +49,10 @@ func TestOutput(t *testing.T) {
 	if errb != "to err\n" {
 		t.Errorf("stderr = %q", errb)
 	}
+	wd, _ := os.Getwd()
+	if _, out, _ := run(t, "-sleep", "1ms", "-print-cwd"); out != "cwd="+wd+"\n" {
+		t.Errorf("print-cwd = %q", out)
+	}
 }
 
 func TestInvalidArgs(t *testing.T) {
