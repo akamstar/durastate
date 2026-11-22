@@ -1,6 +1,6 @@
 // Package fixture is a configurable test process: it sleeps, exits with a
-// given code, spawns a process tree, handles stop signals, and records what
-// happens in a journal file.
+// given code, spawns a process tree, handles stop signals, floods its
+// output, and records what happens in a journal file.
 //
 // Test binaries run it by re-executing themselves:
 //
@@ -66,6 +66,9 @@ type options struct {
 	stderr    string
 	printEnv  bool
 	printCwd  bool
+	spam      int64 // bytes per second
+	lineSize  int
+	partial   string
 }
 
 // Main runs the fixture and returns its exit code.
@@ -86,8 +89,19 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.stderr, "stderr", "", "line written to stderr at start")
 	fs.BoolVar(&o.printEnv, "print-env", false, "write the sorted environment to stdout")
 	fs.BoolVar(&o.printCwd, "print-cwd", false, "write \"cwd=<dir>\" to stdout")
+	spam := fs.String("spam", "", "write numbered lines to stdout at this rate per second (e.g. 20MB)")
+	fs.IntVar(&o.lineSize, "line-size", 100, "size of a -spam line, newline included")
+	fs.StringVar(&o.partial, "partial", "", "text written to stdout without newline before exiting")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *spam != "" {
+		n, err := parseSize(*spam)
+		if err != nil || n <= 0 || o.lineSize < 2 {
+			_, _ = fmt.Fprintln(stderr, "invalid -spam or -line-size")
+			return 2
+		}
+		o.spam = n
 	}
 
 	j := &journal{path: o.journal, name: o.name}
@@ -123,6 +137,10 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if o.heartbeat != "" {
 		go heartbeat(o.heartbeat)
 	}
+	var flood *spammer
+	if o.spam > 0 {
+		flood = startSpam(stdout, o.spam, o.lineSize)
+	}
 	if o.exitAfter > 0 {
 		go func() {
 			time.Sleep(o.exitAfter)
@@ -134,6 +152,13 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	select {
 	case code = <-done:
 	case <-time.After(o.sleep):
+	}
+	if flood != nil {
+		lines, block := flood.stop()
+		j.log("spam-done", "lines", lines, "max-block-ms", block.Milliseconds())
+	}
+	if o.partial != "" {
+		_, _ = io.WriteString(stdout, o.partial)
 	}
 	j.log("exit", "code", code)
 	return code

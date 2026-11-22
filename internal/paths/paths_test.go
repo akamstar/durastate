@@ -55,3 +55,27 @@ func TestHost(t *testing.T) {
 		t.Errorf("Host() = %+v", h)
 	}
 }
+
+func TestLogDir(t *testing.T) {
+	tests := []struct {
+		goos string
+		env  map[string]string
+		want string
+	}{
+		{"windows", nil, `C:\ProgramData\dstate\logs`},
+		{"windows", map[string]string{"ProgramData": `D:\PD`}, `D:\PD\dstate\logs`},
+		{"windows", map[string]string{EnvHome: `E:\dstate`}, `E:\dstate\logs`},
+		{"linux", nil, "/var/log/dstate"},
+		{"linux", map[string]string{EnvHome: "/opt/dstate"}, "/opt/dstate/logs"},
+		{"darwin", nil, "/Library/Logs/dstate"},
+		{"linux", map[string]string{EnvHome: "/opt/dstate", EnvLogDir: "/srv/logs"}, "/srv/logs"},
+	}
+	for _, tt := range tests {
+		if tt.goos == runtime.GOOS && tt.env[EnvLogDir] == "" {
+			tt.want = filepath.Clean(tt.want)
+		}
+		if got := resolver(tt.goos, tt.env).LogDir(); got != tt.want {
+			t.Errorf("%s %v: got %q, want %q", tt.goos, tt.env, got, tt.want)
+		}
+	}
+}

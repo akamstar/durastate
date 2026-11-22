@@ -12,8 +12,9 @@ const ConfigFileName = "dstate.yaml"
 
 // Env variables that override the default locations.
 const (
-	EnvConfig = "DSTATE_CONFIG" // config file path
-	EnvHome   = "DSTATE_HOME"   // directory holding dstate.yaml
+	EnvConfig = "DSTATE_CONFIG"  // config file path
+	EnvHome   = "DSTATE_HOME"    // directory holding dstate.yaml
+	EnvLogDir = "DSTATE_LOG_DIR" // log directory
 )
 
 // Resolver computes paths from an environment and a target OS, so that
@@ -53,6 +54,25 @@ func (r Resolver) Home() string {
 		return "/Library/Application Support/dstate"
 	default:
 		return "/etc/dstate"
+	}
+}
+
+// LogDir returns the log directory: DSTATE_LOG_DIR, DSTATE_HOME/logs when
+// DSTATE_HOME is set (portable mode), or the OS default.
+func (r Resolver) LogDir() string {
+	if d := r.Getenv(EnvLogDir); d != "" {
+		return d
+	}
+	if h := r.Getenv(EnvHome); h != "" {
+		return r.join(h, "logs")
+	}
+	switch r.GOOS {
+	case "windows":
+		return r.join(r.Home(), "logs")
+	case "darwin":
+		return "/Library/Logs/dstate"
+	default:
+		return "/var/log/dstate"
 	}
 }
 
