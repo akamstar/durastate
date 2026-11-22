@@ -49,6 +49,7 @@ func newRootCmd(a *app) *cobra.Command {
 		newConfigCmd(a),
 		newInitCmd(),
 		newRunCmd(a),
+		newLogsCmd(a),
 	)
 	return root
 }
