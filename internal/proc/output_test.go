@@ -46,6 +46,24 @@ func TestDrainKeepsReadingOnWriteError(t *testing.T) {
 	}
 }
 
+type closingWriter struct {
+	syncBuffer
+	closed bool
+}
+
+func (w *closingWriter) Close() error {
+	w.closed = true
+	return nil
+}
+
+func TestDrainClosesWriter(t *testing.T) {
+	w := &closingWriter{}
+	drain(&closeTracker{Reader: strings.NewReader("last line")}, w)
+	if !w.closed || w.String() != "last line" {
+		t.Fatalf("closed=%v, got %q", w.closed, w.String())
+	}
+}
+
 func TestDrainNilWriter(t *testing.T) {
 	r := &closeTracker{Reader: strings.NewReader("data")}
 	drain(r, nil)

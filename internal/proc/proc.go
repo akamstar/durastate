@@ -34,6 +34,7 @@ type Spec struct {
 
 	// Stdout and Stderr receive the output of the whole tree. They must
 	// never block: a blocked writer would stall the child. Nil discards.
+	// A writer that is an io.Closer is closed once its stream has ended.
 	Stdout io.Writer
 	Stderr io.Writer
 }

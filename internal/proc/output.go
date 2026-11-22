@@ -45,12 +45,16 @@ func (o *outputs) abort() { closeAll(o.outR, o.outW, o.errR, o.errW) }
 // wait returns once both streams are fully copied.
 func (o *outputs) wait() { o.wg.Wait() }
 
-// drain copies r to w until r ends, then closes r. Write errors are ignored
-// and reading goes on: the child must never block on its output.
+// drain copies r to w until r ends, then closes r, and w if it is an
+// io.Closer. Write errors are ignored and reading goes on: the child must
+// never block on its output.
 func drain(r io.ReadCloser, w io.Writer) {
 	defer func() { _ = r.Close() }()
 	if w == nil {
 		w = io.Discard
+	}
+	if c, ok := w.(io.Closer); ok {
+		defer func() { _ = c.Close() }()
 	}
 	buf := make([]byte, 32*1024)
 	for {
