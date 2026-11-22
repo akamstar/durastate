@@ -167,7 +167,12 @@ func TestOutputEnvAndDir(t *testing.T) {
 	waitTree(t, p)
 	waitFor(t, func() bool { return strings.Contains(errb.String(), "to stderr\n") })
 	waitFor(t, func() bool { return strings.Contains(out.String(), "DSTATE_PROC_VAR=value with spaces\n") })
-	if !strings.Contains(out.String(), "cwd="+dir+"\n") {
+	// macOS reports /private/var for the /var symlink, so accept the resolved path too.
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "cwd="+dir+"\n") && !strings.Contains(out.String(), "cwd="+real+"\n") {
 		t.Errorf("stdout misses the working directory %s: %q", dir, out.String())
 	}
 }
