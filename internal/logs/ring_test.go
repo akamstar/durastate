@@ -43,11 +43,22 @@ func TestRingBytesLimit(t *testing.T) {
 	if got := r.tail(0, nil); len(got) != 1 || got[0].Text[0] != 'y' {
 		t.Fatalf("got %d lines", len(got))
 	}
-	for i := 0; i < 2000; i++ { // keeps working once the slice is full
+	for i := 0; i < 20; i++ {
 		r.add(line("z"))
 	}
-	if got := r.tail(0, nil); len(got) != 1000 || r.bytes > r.maxBytes {
-		t.Fatalf("%d lines, %d bytes", len(got), r.bytes)
+	if got, want := len(r.tail(0, nil)), r.maxBytes/line("z").size(); got != want || r.bytes > r.maxBytes {
+		t.Fatalf("%d lines (want %d), %d bytes", got, want, r.bytes)
+	}
+}
+
+func TestRingDefaults(t *testing.T) {
+	r := newRing(ringLines, ringBytes)
+	for i := 0; i < 2500; i++ { // wraps once the slice is full
+		r.add(line(fmt.Sprint(i)))
+	}
+	got := r.tail(0, nil)
+	if len(got) != ringLines || string(got[0].Text) != "1500" || string(got[len(got)-1].Text) != "2499" {
+		t.Fatalf("%d lines, first %q", len(got), got[0].Text)
 	}
 }
 
