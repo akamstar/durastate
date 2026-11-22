@@ -2,6 +2,7 @@ package logs
 
 import (
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -241,6 +242,49 @@ func TestRotatorCompressesLeftovers(t *testing.T) {
 	r.sync()
 	if got := readGzip(t, left+".gz"); got != "from a previous run\n" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// TestCompressStopped checks that an aborted compression keeps the
+// archive intact for the next start and leaves no temporary file.
+func TestCompressStopped(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "1.out-20261122T100000.000.log")
+	if err := os.WriteFile(path, []byte("kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	close(stop)
+	if err := compress(path, stop); !errors.Is(err, errStopped) {
+		t.Fatalf("compress = %v", err)
+	}
+	if got := read(t, path); got != "kept\n" {
+		t.Fatalf("archive %q", got)
+	}
+	if n := names(t, dir); len(n) != 1 {
+		t.Fatalf("files %v", n)
+	}
+}
+
+// TestMillStopped checks that a closing rotator leaves its archives
+// uncompressed, without warning, instead of delaying Close.
+func TestMillStopped(t *testing.T) {
+	dir := t.TempDir()
+	left := filepath.Join(dir, "1.out-20261122T100000.000.log")
+	if err := os.WriteFile(left, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := &warnings{}
+	stop := make(chan struct{})
+	close(stop)
+	r := &rotator{path: filepath.Join(dir, "1.out.log"), clock: fakeclock.New(time.Now()), warn: w.add,
+		limits: Limits{Compress: true}, stop: stop}
+	r.millOnce()
+	if got := read(t, left); got != "x\n" {
+		t.Fatalf("archive %q", got)
+	}
+	if msgs := w.all(); len(msgs) != 0 {
+		t.Errorf("warnings %q", msgs)
 	}
 }
 

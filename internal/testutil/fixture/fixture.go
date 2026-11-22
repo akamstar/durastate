@@ -135,7 +135,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		spawnChildren(o, j)
 	}
 	if o.heartbeat != "" {
-		go heartbeat(o.heartbeat)
+		stop := heartbeat(o.heartbeat)
+		defer stop()
 	}
 	var flood *spammer
 	if o.spam > 0 {
@@ -231,11 +232,25 @@ func spawnChildren(o *options, j *journal) {
 	}
 }
 
-func heartbeat(path string) {
-	for {
-		_ = os.WriteFile(path, []byte(time.Now().Format(time.RFC3339Nano)), 0o644)
-		time.Sleep(100 * time.Millisecond)
-	}
+// heartbeat writes the time to path every 100ms until the returned stop
+// is called; stop waits for the last write, so tests running Main in
+// process never race with it.
+func heartbeat(path string) (stop func()) {
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(100 * time.Millisecond)
+		defer t.Stop()
+		for {
+			_ = os.WriteFile(path, []byte(time.Now().Format(time.RFC3339Nano)), 0o644)
+			select {
+			case <-quit:
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return func() { close(quit); <-done }
 }
 
 // journal appends one line per event: "pid=12 name=root event=start ppid=3".

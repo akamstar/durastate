@@ -64,7 +64,7 @@ func history(t *testing.T) (Source, time.Time) {
 	}
 	old := filepath.Join(dir, "api", "1.out-"+at(3).Format(archiveLayout)+".log")
 	writeLines(t, old, files[0]...)
-	if err := compress(old); err != nil {
+	if err := compress(old, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeLines(t, filepath.Join(dir, "api", "1.out-"+at(6).Format(archiveLayout)+".log"), files[1]...)

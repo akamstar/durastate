@@ -51,6 +51,7 @@ type rotator struct {
 	failing  bool      // a rotation failure was reported
 
 	mill chan chan struct{}
+	stop chan struct{} // closed by Close to cut a compression short
 	done chan struct{}
 }
 
@@ -61,7 +62,7 @@ func openRotator(path string, limits Limits, clk clock.Clock, warn func(string, 
 		warn = func(string, error) {}
 	}
 	r := &rotator{path: path, clock: clk, warn: warn, limits: limits,
-		mill: make(chan chan struct{}, 1), done: make(chan struct{})}
+		mill: make(chan chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
@@ -280,22 +281,42 @@ func (r *rotator) millOnce() {
 	}
 	for _, a := range keep {
 		if !a.gz {
-			if err := compress(a.path); err != nil {
+			if err := compress(a.path, r.stop); errors.Is(err, errStopped) {
+				return // left for the next start
+			} else if err != nil {
 				r.warn("cannot compress log file", err)
 			}
 		}
 	}
 }
 
+var errStopped = errors.New("compression stopped")
+
+// stopReader fails with errStopped once stop is closed.
+type stopReader struct {
+	io.Reader
+	stop <-chan struct{}
+}
+
+func (s stopReader) Read(p []byte) (int, error) {
+	select {
+	case <-s.stop:
+		return 0, errStopped
+	default:
+		return s.Reader.Read(p)
+	}
+}
+
 // compress gzips path into path.gz through a temporary file, so that a
-// crash never leaves a truncated archive, then deletes path.
-func compress(path string) error {
+// crash never leaves a truncated archive, then deletes path. Closing stop
+// aborts it and keeps path.
+func compress(path string, stop <-chan struct{}) error {
 	in, err := openRead(path)
 	if err != nil {
 		return err
 	}
 	tmp := path + ".gz.tmp"
-	err = gzipTo(tmp, in)
+	err = gzipTo(tmp, stopReader{in, stop})
 	_ = in.Close()
 	if err == nil {
 		err = os.Rename(tmp, path+".gz")
@@ -323,11 +344,13 @@ func gzipTo(path string, r io.Reader) error {
 	return err
 }
 
-// Close closes the file and waits for the background worker.
+// Close closes the file and waits for the background worker, cutting a
+// running compression short: it resumes at the next start.
 func (r *rotator) Close() error {
 	r.mu.Lock()
 	if !r.closed {
 		r.closed = true
+		close(r.stop)
 		close(r.mill)
 	}
 	r.mu.Unlock()

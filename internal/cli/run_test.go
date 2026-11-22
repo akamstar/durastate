@@ -227,7 +227,10 @@ func TestRunSecondInterruptKills(t *testing.T) {
 
 func TestRunContextCancel(t *testing.T) {
 	t.Setenv(fixture.EnvVar, "1")
-	path := writeFile(t, t.TempDir(), "dstate.yaml", "services:\n  a:\n    command: "+fixtureCommand()+"\n")
+	// A short stop_timeout: a stop signal missed under load must not reach
+	// the 30 s default, which this test would take for a hang.
+	path := writeFile(t, t.TempDir(), "dstate.yaml",
+		"services:\n  a:\n    command: "+fixtureCommand()+"\n    stop_timeout: 3s\n")
 	cfg, err := config.Load(path, config.Options{})
 	if err != nil {
 		t.Fatal(err)
