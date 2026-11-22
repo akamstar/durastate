@@ -24,6 +24,42 @@ jobs:
       - run: go test -race ./...
       - run: go build ./...
 
+  # Windows Server 2012 R2 build with the patched XTLS/go-win7 toolchain
+  # (ADR 0007): catches code or dependencies that no longer compile with it.
+  # Bump the version and its SHA-256 (from the .dgst asset) together.
+  windows-legacy:
+    runs-on: ubuntu-latest
+    env:
+      GO_WIN7_VERSION: "1.27.4"
+      GO_WIN7_SHA256: 057979a62b77ce5104644b1ea413fdf41c1bed5d22523ad99d464fbf03d22f6d
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install go-win7
+        run: |
+          curl -fsSL -o go-win7.zip "https://github.com/XTLS/go-win7/releases/download/patched-${GO_WIN7_VERSION}/go-for-win7-linux-amd64.zip"
+          echo "${GO_WIN7_SHA256}  go-win7.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/go-win7"
+          unzip -q go-win7.zip -d "$RUNNER_TEMP/go-win7"
+          rm go-win7.zip
+          chmod -R +x "$RUNNER_TEMP/go-win7/bin" "$RUNNER_TEMP/go-win7/pkg/tool"
+          echo "$RUNNER_TEMP/go-win7/bin" >> "$GITHUB_PATH"
+          echo "GOROOT=$RUNNER_TEMP/go-win7" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          GOTOOLCHAIN: local
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          go version
+          go vet ./...
+          go build -trimpath -o dist/dstate-windows-legacy-amd64.exe ./cmd/dstate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dstate-windows-legacy-amd64
+          path: dist/dstate-windows-legacy-amd64.exe
+          retention-days: 14
+
   lint:
     runs-on: ubuntu-latest
     steps:

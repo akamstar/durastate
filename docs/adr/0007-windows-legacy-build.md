@@ -13,7 +13,7 @@ Since Go 1.21, official Go binaries require Windows 10 / Server 2016. Option B w
 - Coding rule: every Windows API used must exist on Server 2012 R2, or have a fallback.
   - Already used and compatible in theory: `NtResumeProcess` (XP+), nested Job Objects (Windows 8 / 2012+), `K32GetProcessMemoryInfo` (Windows 7+), preshutdown (Vista+), `NetLocalGroupAdd`, `ImpersonateNamedPipeClient`, `AllocConsole`, `GenerateConsoleCtrlEvent`.
   - Not allowed without a fallback: `PROC_THREAD_ATTRIBUTE_JOB_LIST` and ConPTY pseudo-consoles (Windows 10 1809+).
-- Later, in CI: build with the patched toolchain, to at least check that the code and its dependencies compile.
+- CI job `windows-legacy`: vets and builds with the patched toolchain (pinned version and SHA-256), so code or dependencies that stop compiling with it are caught early. The binary is kept as a build artifact for manual tests on Server 2012 R2.
 
 ## To do once a machine is available
 
