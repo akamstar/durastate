@@ -46,6 +46,9 @@ func newSink(out io.WriteCloser, timestamps bool, now func() time.Time, warn fun
 	if warn == nil {
 		warn = func(string, error) {}
 	}
+	// Load the local time zone now: on Windows the first use reads the
+	// registry (about 40 ms), long enough to fill the queue at high rates.
+	_, _ = time.Now().Local().Zone()
 	s := &sink{out: out, now: now, warn: warn, max: queueBytes, timestamps: timestamps,
 		wake: make(chan struct{}, 1), done: make(chan struct{})}
 	go s.run()

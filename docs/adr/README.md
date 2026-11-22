@@ -14,3 +14,4 @@ Evidence comes from the Windows proof of concept (`poc/`, kept locally, not vers
 | [0007](0007-windows-legacy-build.md) | Windows Server 2012 R2 legacy build | Proposed (untested) |
 | [0008](0008-config-format.md) | Configuration format, version 1 | Accepted |
 | [0009](0009-supervision.md) | Process interface and supervision rules | Accepted |
+| [0010](0010-log-files.md) | Log files, rotation and tailing | Accepted |
