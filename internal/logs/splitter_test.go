@@ -57,7 +57,7 @@ func TestSplitterTruncates(t *testing.T) {
 	long := strings.Repeat("x", MaxLine+100)
 	// The long line arrives in pieces, the cut falls inside the second one.
 	_, _ = s.Write([]byte(long[:1000]))
-	_, _ = s.Write([]byte(long[1000:MaxLine+50]))
+	_, _ = s.Write([]byte(long[1000 : MaxLine+50]))
 	_, _ = s.Write([]byte(long[MaxLine+50:] + "\nnext\n"))
 	got := *lines
 	if len(got) != 2 {
