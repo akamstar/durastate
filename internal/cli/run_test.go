@@ -19,6 +19,7 @@ func TestMain(m *testing.M) {
 }
 
 type runResult struct {
+	logDir         string
 	stdout, stderr *syncBuffer
 	sigs           chan os.Signal
 	done           chan error
@@ -26,12 +27,13 @@ type runResult struct {
 
 // startRun runs "dstate run" on a config made of fixture services, with a
 // controllable interrupt channel.
-func startRun(t *testing.T, yaml string) *runResult {
+func startRun(t *testing.T, yaml string, args ...string) *runResult {
 	t.Helper()
 	t.Setenv(fixture.EnvVar, "1") // inherited by the services
 	dir := t.TempDir()
 	path := writeFile(t, dir, "dstate.yaml", yaml)
-	r := &runResult{stdout: &syncBuffer{}, stderr: &syncBuffer{}, sigs: make(chan os.Signal, 2), done: make(chan error, 1)}
+	r := &runResult{logDir: filepath.Join(dir, "logs"), stdout: &syncBuffer{}, stderr: &syncBuffer{},
+		sigs: make(chan os.Signal, 2), done: make(chan error, 1)}
 	a := &app{
 		paths:   paths.Host(),
 		signals: func() (<-chan os.Signal, func()) { return r.sigs, func() {} },
@@ -39,7 +41,7 @@ func startRun(t *testing.T, yaml string) *runResult {
 	cmd := newRootCmd(a)
 	cmd.SetOut(r.stdout)
 	cmd.SetErr(r.stderr)
-	cmd.SetArgs([]string{"run", "--config", path})
+	cmd.SetArgs(append([]string{"run", "--config", path, "--log-dir", r.logDir}, args...))
 	go func() { r.done <- cmd.Execute() }()
 	return r
 }
@@ -131,6 +133,77 @@ func TestRunSupervisesAndStops(t *testing.T) {
 	if n := len(fixture.Filter(entries, "graceful-done")); n != 2 {
 		t.Errorf("%d graceful stops in the journal, want 2", n)
 	}
+
+	out := readFile(t, filepath.Join(r.logDir, "web", "1.out.log"))
+	if !strings.Contains(out, " hello from web\n") || !strings.Contains(out, "[dstate] started: pid ") {
+		t.Errorf("web:1 log file:\n%s", out)
+	}
+	if errs := readFile(t, filepath.Join(r.logDir, "web", "2.err.log")); !strings.Contains(errs, " warn from web\n") {
+		t.Errorf("web:2 stderr file:\n%s", errs)
+	}
+	dlog := readFile(t, filepath.Join(r.logDir, "dstate.log"))
+	for _, want := range []string{`"msg":"daemon_started"`, `"msg":"crashed","instance":"flaky:1"`, `"msg":"daemon_stopped"`} {
+		if !strings.Contains(dlog, want) {
+			t.Errorf("dstate.log misses %s:\n%s", want, dlog)
+		}
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestRunQuietAndLogLevel(t *testing.T) {
+	r := startRun(t, `services:
+  web:
+    command: `+fixtureCommand("-stdout", "hello from web", "-exit-after", "50ms")+`
+    restart: never
+`, "--quiet", "--log-level", "warn")
+	waitFile(t, filepath.Join(r.logDir, "web", "1.out.log"), "hello from web")
+	r.sigs <- os.Interrupt
+	if err := r.wait(t); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(r.stdout.String(), "hello") {
+		t.Errorf("--quiet printed the output: %q", r.stdout)
+	}
+	if strings.Contains(r.stderr.String(), "level=INFO") || strings.Contains(readFile(t, filepath.Join(r.logDir, "dstate.log")), `"level":"INFO"`) {
+		t.Errorf("info records with --log-level warn:\n%s", r.stderr)
+	}
+}
+
+func waitFile(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		b, _ := os.ReadFile(path)
+		if strings.Contains(string(b), want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s misses %q: %q", path, want, b)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRunLogOptionErrors(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "dstate.yaml", "services:\n  a:\n    command: x\n")
+	if r := runApp(t, nil, "run", "--config", p, "--log-level", "loud"); r.err == nil || !strings.Contains(r.err.Error(), "invalid log level") {
+		t.Errorf("bad level: %v", r.err)
+	}
+	if r := runApp(t, map[string]string{EnvLogLevel: "loud"}, "run", "--config", p, "--log-dir", t.TempDir()); r.err == nil || !strings.Contains(r.err.Error(), "invalid log level") {
+		t.Errorf("bad level from the environment: %v", r.err)
+	}
+	file := writeFile(t, t.TempDir(), "file", "")
+	if r := runApp(t, nil, "run", "--config", p, "--log-dir", filepath.Join(file, "logs")); r.err == nil || !strings.Contains(r.err.Error(), "--log-dir") {
+		t.Errorf("unwritable log dir: %v", r.err)
+	}
 }
 
 func TestRunSecondInterruptKills(t *testing.T) {
@@ -163,7 +236,7 @@ func TestRunContextCancel(t *testing.T) {
 	var stderr syncBuffer
 	a := &app{signals: func() (<-chan os.Signal, func()) { return nil, func() {} }}
 	done := make(chan error, 1)
-	go func() { done <- a.runDaemon(ctx, cfg, &syncBuffer{}, &stderr) }()
+	go func() { done <- a.runDaemon(ctx, cfg, runOptions{logDir: t.TempDir()}, &syncBuffer{}, &stderr) }()
 	deadline := time.Now().Add(20 * time.Second)
 	for !strings.Contains(stderr.String(), "msg=started") {
 		if time.Now().After(deadline) {
