@@ -94,7 +94,7 @@ func (a *app) runDaemon(ctx context.Context, cfg *config.Config, o runOptions, s
 		Version:     "dstate " + orDefault(a.info.Version, "dev"),
 		LogDir:      dir,
 		LogLevel:    level,
-		IPCAddress:  a.paths.IPCAddress(),
+		IPCAddress:  a.ipcAddress(),
 		Quiet:       o.quiet,
 		Interactive: true,
 		Stdout:      stdout,

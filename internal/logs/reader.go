@@ -57,6 +57,17 @@ type Record struct {
 	Raw      string // the line as written
 }
 
+// RecordOf returns a line of instance as Read returns it once written to a
+// file with or without timestamps, so that live lines print like files.
+func RecordOf(instance string, l Line, timestamps bool) Record {
+	r := Record{Instance: instance, Stream: l.Stream,
+		Text: string(appendLine(nil, l, false)), Raw: string(appendLine(nil, l, timestamps))}
+	if timestamps {
+		r.Time = l.Time
+	}
+	return r
+}
+
 // parse splits a line written by a sink.
 func (s Source) parse(raw string) Record {
 	r := Record{Instance: s.Instance, Stream: s.Stream, Text: raw, Raw: raw}

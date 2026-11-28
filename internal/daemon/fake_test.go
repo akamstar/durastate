@@ -3,9 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,9 +13,7 @@ import (
 	"time"
 
 	"github.com/akamstar/durastate/internal/config"
-	"github.com/akamstar/durastate/internal/ipc"
 	"github.com/akamstar/durastate/internal/proc"
-	"github.com/akamstar/durastate/pkg/api"
 )
 
 const wait = 10 * time.Second
@@ -163,66 +159,6 @@ func loadConfig(t *testing.T, yaml string) *config.Config {
 		t.Fatal(err)
 	}
 	return cfg
-}
-
-// pipeListener hands out in-memory connections; each carries the role
-// its client gets.
-type pipeListener struct {
-	conns  chan net.Conn
-	closed chan struct{}
-	once   sync.Once
-}
-
-type roleConn struct {
-	net.Conn
-	role api.Role
-}
-
-func newPipeListener() *pipeListener {
-	return &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
-}
-
-func (l *pipeListener) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.conns:
-		return c, nil
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *pipeListener) Close() error {
-	l.once.Do(func() { close(l.closed) })
-	return nil
-}
-
-func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
-
-type pipeAddr struct{}
-
-func (pipeAddr) Network() string { return "pipe" }
-func (pipeAddr) String() string  { return "pipe" }
-
-func (l *pipeListener) dialer(role api.Role) ipc.DialFunc {
-	return func(ctx context.Context) (net.Conn, error) {
-		a, b := net.Pipe()
-		select {
-		case l.conns <- roleConn{Conn: b, role: role}:
-			return a, nil
-		case <-l.closed:
-			return nil, fmt.Errorf("%w: listener closed", ipc.ErrNotRunning)
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-
-func identifyRole(nc net.Conn) (ipc.Identity, error) {
-	rc, ok := nc.(roleConn)
-	if !ok {
-		return ipc.Identity{Role: api.RoleNone}, errors.New("not a test connection")
-	}
-	return ipc.Identity{User: "tester", PID: 42, Role: rc.role}, nil
 }
 
 func ctxTimeout(t *testing.T) context.Context {

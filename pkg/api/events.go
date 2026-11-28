@@ -13,6 +13,15 @@ type EventsListResult struct {
 	Events []Event `json:"events"`
 }
 
+// EventsFollowParams streams new events. With History, the events of the
+// history selected by N and Since (as in EventsListParams) come first,
+// with no gap or duplicate between them and the live ones.
+type EventsFollowParams struct {
+	History bool       `json:"history,omitempty"`
+	N       int        `json:"n,omitempty"`
+	Since   *time.Time `json:"since,omitempty"`
+}
+
 // Event is something that happened to the daemon, a service or an instance.
 // It is also the item of an events.follow stream.
 type Event struct {

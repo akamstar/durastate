@@ -119,19 +119,24 @@ func (s *sink) marker(msg string, stamps bool) {
 
 // format appends a line to the batch, with its time and markers.
 func (s *sink) format(l Line, stamps bool) {
+	s.buf = append(appendLine(s.buf, l, stamps), '\n')
+	s.lines++
+}
+
+// appendLine appends l as it is written in a log file, without newline.
+func appendLine(buf []byte, l Line, stamps bool) []byte {
 	if stamps {
-		s.buf = l.Time.Local().AppendFormat(s.buf, timeLayout)
-		s.buf = append(s.buf, ' ')
+		buf = l.Time.Local().AppendFormat(buf, timeLayout)
+		buf = append(buf, ' ')
 	}
 	if l.Stream == System {
-		s.buf = append(s.buf, "[dstate] "...)
+		buf = append(buf, "[dstate] "...)
 	}
-	s.buf = append(s.buf, l.Text...)
+	buf = append(buf, l.Text...)
 	if l.Truncated {
-		s.buf = append(s.buf, " [truncated]"...)
+		buf = append(buf, " [truncated]"...)
 	}
-	s.buf = append(s.buf, '\n')
-	s.lines++
+	return buf
 }
 
 // flush writes the batch. On error the lines are counted as lost; the

@@ -85,6 +85,20 @@ func TestOmitEmpty(t *testing.T) {
 	}
 }
 
+func TestFollowParams(t *testing.T) {
+	var ep EventsFollowParams
+	mustUnmarshal(t, `{"history":true,"n":5,"since":"2026-11-28T10:00:00Z"}`, &ep)
+	if !ep.History || ep.N != 5 || ep.Since == nil || !ep.Since.Equal(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("events.follow params = %+v", ep)
+	}
+	if got := mustMarshal(t, LogsFollowParams{Target: "api"}); got != `{"target":"api"}` {
+		t.Errorf("logs.follow params = %s", got)
+	}
+	if got := mustMarshal(t, InstanceStatus{StopTimeoutMS: 30000}); !strings.Contains(got, `"stop_timeout_ms":30000`) {
+		t.Errorf("status = %s", got)
+	}
+}
+
 func TestLogLineInvalidUTF8(t *testing.T) {
 	got := mustMarshal(t, LogLine{Instance: "api:1", Stream: StreamStdout, Line: "a\xffb"})
 	if !strings.Contains(got, `"line":"a\ufffdb"`) {

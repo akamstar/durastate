@@ -227,6 +227,89 @@ func TestRunSecondInterruptKills(t *testing.T) {
 	r.waitOutput(t, r.stderr, "instance=stubborn:1 detail=\"killed after")
 }
 
+// TestRunControlledFromCLI drives "dstate run" from other commands over
+// the real transport, as a user does from a second terminal.
+func TestRunControlledFromCLI(t *testing.T) {
+	r := startRun(t, `services:
+  web:
+    command: `+fixtureCommand("-on-signal", "graceful:50ms")+`
+    stop_timeout: 5s
+`, "--quiet")
+	cli := func(args ...string) result {
+		t.Helper()
+		a := &app{paths: paths.Host()}
+		var out, errOut syncBuffer
+		cmd := newRootCmd(a)
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return result{out.String(), errOut.String(), err}
+	}
+	waitStatus := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			res := cli("status")
+			if res.err == nil && strings.Contains(res.stdout, want) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("status never showed %q: %q, %v\n%s", want, res.stdout, res.err, r.stderr)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitStatus("web:1     running")
+
+	res := cli("stop", "web")
+	if res.err != nil || !strings.HasPrefix(res.stdout, "web:1: stopped gracefully in ") {
+		t.Fatalf("stop: %q, %v", res.stdout, res.err)
+	}
+	waitStatus("web:1     stopped")
+	if res := cli("start", "web"); res.err != nil || res.stdout != "web: start requested\n" {
+		t.Fatalf("start: %q, %v", res.stdout, res.err)
+	}
+	waitStatus("web:1     running")
+	if res := cli("restart", "web", "--rolling"); res.err != nil {
+		t.Fatalf("restart: %v", res.err)
+	}
+	res = cli("events", "-n", "0")
+	for _, want := range []string{"daemon_started", "started web:1", "stopped web:1 stopped gracefully"} {
+		if !strings.Contains(res.stdout, want) {
+			t.Errorf("events miss %q:\n%s", want, res.stdout)
+		}
+	}
+	if res := cli("stop", "nope"); ExitCode(res.err) != ExitError {
+		t.Errorf("unknown service: exit %d, %v", ExitCode(res.err), res.err)
+	}
+
+	r.sigs <- os.Interrupt
+	if err := r.wait(t); err != nil {
+		t.Fatal(err)
+	}
+	if res := cli("status"); ExitCode(res.err) != ExitUnreachable {
+		t.Errorf("status after the daemon stopped: exit %d, %v", ExitCode(res.err), res.err)
+	}
+}
+
+func TestRunSecondDaemonRefused(t *testing.T) {
+	r := startRun(t, "services:\n  web:\n    command: "+fixtureCommand()+"\n", "--quiet")
+	r.waitOutput(t, r.stderr, "msg=daemon_started")
+	second := startRun(t, "services:\n  web:\n    command: "+fixtureCommand()+"\n", "--quiet", "--ipc", os.Getenv(paths.EnvIPC))
+	err := second.wait(t)
+	if err == nil || !strings.Contains(err.Error(), "another dstate daemon is already listening") || !strings.Contains(err.Error(), "--ipc") {
+		t.Fatalf("second run: %v", err)
+	}
+	if strings.Contains(second.stderr.String(), "daemon_started") {
+		t.Error("the refused daemon started")
+	}
+	r.sigs <- os.Interrupt
+	if err := r.wait(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunContextCancel(t *testing.T) {
 	t.Setenv(fixture.EnvVar, "1")
 	// A short stop_timeout: a stop signal missed under load must not reach

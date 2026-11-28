@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/akamstar/durastate/internal/testutil/ipctest"
 )
 
 func run(t *testing.T, info BuildInfo, args ...string) (string, error) {
@@ -14,7 +16,7 @@ func run(t *testing.T, info BuildInfo, args ...string) (string, error) {
 	cmd := NewRootCmd(info)
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
-	cmd.SetArgs(args)
+	cmd.SetArgs(append(args, "--ipc", ipctest.Address(t))) // no daemon
 	err := cmd.Execute()
 	return out.String(), err
 }

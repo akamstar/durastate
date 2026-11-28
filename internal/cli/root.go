@@ -2,9 +2,11 @@
 package cli
 
 import (
+	"io"
 	"os"
 
 	"github.com/akamstar/durastate/internal/config"
+	"github.com/akamstar/durastate/internal/ipc"
 	"github.com/akamstar/durastate/internal/paths"
 	"github.com/akamstar/durastate/internal/proc"
 	"github.com/spf13/cobra"
@@ -23,10 +25,13 @@ type app struct {
 	paths      paths.Resolver
 	loadOpts   config.Options
 	configFlag string
+	ipcFlag    string
 
 	// For tests; nil means the real ones.
 	newManager func() (proc.Manager, error)
 	signals    func() (<-chan os.Signal, func())
+	newDialer  func(addr string) ipc.DialFunc
+	isTerminal func(w io.Writer) bool
 }
 
 // NewRootCmd returns the top-level dstate command.
@@ -43,13 +48,20 @@ func newRootCmd(a *app) *cobra.Command {
 	}
 	root.PersistentFlags().StringVarP(&a.configFlag, "config", "c", "",
 		"config file (default: $"+paths.EnvConfig+", $"+paths.EnvHome+"/dstate.yaml or the OS location)")
+	root.PersistentFlags().StringVar(&a.ipcFlag, "ipc", "",
+		"daemon address, a pipe name or a socket path (default: $"+paths.EnvIPC+" or the OS location)")
 	root.AddCommand(
-		newVersionCmd(a.info),
+		newVersionCmd(a),
 		newValidateCmd(a),
 		newConfigCmd(a),
 		newInitCmd(),
 		newRunCmd(a),
 		newLogsCmd(a),
+		newStatusCmd(a),
+		newStartCmd(a),
+		newStopCmd(a),
+		newRestartCmd(a),
+		newEventsCmd(a),
 	)
 	return root
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/akamstar/durastate/internal/ipc"
 	"github.com/akamstar/durastate/internal/logs"
 	"github.com/akamstar/durastate/internal/supervisor"
+	"github.com/akamstar/durastate/internal/testutil/ipctest"
 	"github.com/akamstar/durastate/pkg/api"
 )
 
@@ -27,8 +28,9 @@ type harness struct {
 	sup       *supervisor.Supervisor
 	lm        *logs.Manager
 	bus       *events.Bus
+	history   *events.History
 	h         *handlers
-	l         *pipeListener
+	l         *ipctest.Listener
 	srv       *ipc.Server
 	stopping  atomic.Bool
 	shutdowns atomic.Int32
@@ -52,10 +54,11 @@ const testConfig = `services:
 func newHarness(t *testing.T, yaml string) *harness {
 	t.Helper()
 	cfg := loadConfig(t, yaml)
-	hs := &harness{t: t, mgr: &fakeManager{}, bus: events.NewBus(), l: newPipeListener(), logs: &syncBuffer{}}
+	hs := &harness{t: t, mgr: &fakeManager{}, bus: events.NewBus(), l: ipctest.NewListener(), logs: &syncBuffer{}}
 	hs.lm = logs.NewManager(logs.Options{Dir: t.TempDir()})
 	hs.lm.Configure(cfg)
 	history := events.NewHistory(hs.bus, 0)
+	hs.history = history
 	sup, err := supervisor.New(supervisor.Deps{Manager: hs.mgr, Bus: hs.bus, Output: hs.lm.Output}, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -66,12 +69,12 @@ func newHarness(t *testing.T, yaml string) *harness {
 	hs.kill = kill
 	log := slog.New(slog.NewTextHandler(hs.logs, nil))
 	hs.h = &handlers{
-		sup: sup, logs: hs.lm, bus: hs.bus, history: history, log: log,
+		sup: sup, logs: hs.lm, history: history, log: log,
 		info:    api.DaemonInfo{Version: "dstate test", ProtocolVersion: api.ProtocolVersion, PID: 7, ConfigFile: cfg.File},
 		killCtx: killCtx, stopping: hs.stopping.Load, shutdown: func() { hs.shutdowns.Add(1) },
 		tailBytes: defaultTailBytes,
 	}
-	hs.srv, err = ipc.NewServer(ipc.Options{Methods: hs.h.methods(), Identify: identifyRole, Version: "dstate test", Log: log})
+	hs.srv, err = ipc.NewServer(ipc.Options{Methods: hs.h.methods(), Identify: ipctest.Identify, Version: "dstate test", Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +97,7 @@ func newHarness(t *testing.T, yaml string) *harness {
 
 func (hs *harness) client(role api.Role) *ipc.Client {
 	hs.t.Helper()
-	c, err := ipc.Dial(ctxTimeout(hs.t), hs.l.dialer(role), "test")
+	c, err := ipc.Dial(ctxTimeout(hs.t), hs.l.Dialer(role), "test")
 	if err != nil {
 		hs.t.Fatal(err)
 	}
@@ -618,11 +621,9 @@ func TestEventsFollowSeesLastEventsOnShutdown(t *testing.T) {
 	defer s.Close()
 	var e api.Event
 	syncStream(t, s, func(int) { hs.bus.Publish(events.Event{Kind: "sync"}) }, &e, func() bool { return e.Kind == "sync" })
-	// The daemon publishes daemon_stopped, then shuts the server down.
+	// The daemon publishes daemon_stopped, then closes the history.
 	hs.bus.Publish(events.Event{Kind: events.DaemonStopped})
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
-	hs.srv.Shutdown(ctx)
+	hs.history.Close()
 	seen := false
 	for {
 		err := s.Next(ctxTimeout(t), &e)
@@ -677,5 +678,100 @@ func TestForwardDrainsOnCancel(t *testing.T) {
 	err := forward(ctx, ch, func(e events.Event) { got = append(got, string(e.Kind)) })
 	if !errors.Is(err, context.Canceled) || strings.Join(got, " ") != "stopped daemon_stopped" {
 		t.Errorf("forward = %v, sent %v", err, got)
+	}
+}
+
+func TestStatusStopTimeout(t *testing.T) {
+	hs := newHarness(t, testConfig)
+	for _, st := range hs.status(hs.client(api.RoleOperator), "") {
+		if st.StopTimeoutMS != 5000 && st.Service != "later" {
+			t.Errorf("%s: stop_timeout_ms %d, want 5000", st.Name, st.StopTimeoutMS)
+		}
+		if st.Service == "later" && st.StopTimeoutMS != 30000 {
+			t.Errorf("later: stop_timeout_ms %d, want the 30s default", st.StopTimeoutMS)
+		}
+	}
+}
+
+func TestEventsFollowHistory(t *testing.T) {
+	hs := newHarness(t, testConfig)
+	t0 := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	for i, k := range []events.Kind{events.Started, events.Crashed, events.Backoff} {
+		hs.bus.Publish(events.Event{Time: t0.Add(time.Duration(i) * time.Second), Kind: k})
+	}
+	eventually(t, "3 events in history", func() bool { return len(hs.history.List(0, time.Time{})) == 3 })
+	c := hs.client(api.RoleOperator)
+	kinds := func(p any, n int) []string {
+		t.Helper()
+		s, err := c.Stream(ctxTimeout(t), api.MethodEventsFollow, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		var out []string
+		for range n {
+			var e api.Event
+			if err := s.Next(ctxTimeout(t), &e); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, e.Kind)
+		}
+		return out
+	}
+	since := t0.Add(time.Second)
+	if got := kinds(api.EventsFollowParams{History: true, Since: &since}, 2); strings.Join(got, " ") != "crashed backoff" {
+		t.Errorf("history since: %v", got)
+	}
+	if got := kinds(api.EventsFollowParams{History: true, N: 1}, 1); strings.Join(got, " ") != "backoff" {
+		t.Errorf("history n=1: %v", got)
+	}
+	// Without history, only new events come.
+	s, err := c.Stream(ctxTimeout(t), api.MethodEventsFollow, api.EventsFollowParams{N: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var e api.Event
+	syncStream(t, s, func(int) { hs.bus.Publish(events.Event{Kind: "sync"}) }, &e, func() bool { return true })
+	if e.Kind != "sync" {
+		t.Errorf("first event without history: %q", e.Kind)
+	}
+
+	bad, err := c.Stream(ctxTimeout(t), api.MethodEventsFollow, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bad.Close()
+	if err := bad.Next(ctxTimeout(t), nil); apiCode(err) != api.CodeBadRequest {
+		t.Errorf("bad params: %v", err)
+	}
+}
+
+func TestLogsFollowSince(t *testing.T) {
+	hs := newHarness(t, testConfig)
+	out, _ := hs.lm.Output("worker:1")
+	writeLine(out, "before")
+	eventually(t, "line recorded", func() bool { return len(hs.lm.Tail("worker:1", 0, nil)) == 1 })
+	time.Sleep(5 * time.Millisecond) // a distinct time for the next lines
+	since := time.Now()
+	writeLine(out, "while reading the files")
+	eventually(t, "line recorded", func() bool { return len(hs.lm.Tail("worker:1", 0, nil)) == 2 })
+
+	c := hs.client(api.RoleOperator)
+	s, err := c.Stream(ctxTimeout(t), api.MethodLogsFollow, api.LogsFollowParams{Target: "worker:1", Since: &since})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var l api.LogLine
+	if err := s.Next(ctxTimeout(t), &l); err != nil {
+		t.Fatal(err)
+	}
+	if l.Line != "while reading the files" {
+		t.Errorf("first line %q, want the one written after since", l.Line)
+	}
+	writeLine(out, "live")
+	if err := s.Next(ctxTimeout(t), &l); err != nil || l.Line != "live" {
+		t.Errorf("next line %q, %v", l.Line, err)
 	}
 }

@@ -25,10 +25,14 @@ type LogsTailResult struct {
 }
 
 // LogsFollowParams streams new lines. An empty Target follows everything.
+// With Since, the lines kept in memory from that time on are sent first:
+// a client that read the files up to Since misses nothing (a line may come
+// twice).
 type LogsFollowParams struct {
-	Target string `json:"target,omitempty"`
-	Stdout bool   `json:"stdout,omitempty"`
-	Stderr bool   `json:"stderr,omitempty"`
+	Target string     `json:"target,omitempty"`
+	Stdout bool       `json:"stdout,omitempty"`
+	Stderr bool       `json:"stderr,omitempty"`
+	Since  *time.Time `json:"since,omitempty"`
 }
 
 // LogLine is one line of output, also the item of a logs.follow stream.

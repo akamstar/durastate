@@ -101,7 +101,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	listener, identify, err := ipc.Listen(ipc.ListenConfig{Address: d.o.IPCAddress, Group: d.o.IPCGroup})
 	if err != nil {
 		if errors.Is(err, ipc.ErrAddressInUse) {
-			return fmt.Errorf("%w (set $%s to run a second daemon)", err, paths.EnvIPC)
+			return fmt.Errorf("%w (use --ipc or $%s to run a second daemon)", err, paths.EnvIPC)
 		}
 		return err
 	}
@@ -135,7 +135,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return err
 	}
 	h := &handlers{
-		sup: sup, logs: lm, bus: bus, history: history, log: log,
+		sup: sup, logs: lm, history: history, log: log,
 		info: api.DaemonInfo{
 			Version: d.o.Version, ProtocolVersion: api.ProtocolVersion, PID: os.Getpid(),
 			StartedAt: time.Now(), ConfigFile: d.cfg.File, LogDir: d.o.LogDir, IPCAddress: d.o.IPCAddress,
@@ -187,6 +187,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	close(stopped)
 	<-watched
 	bus.Publish(events.Event{Time: time.Now(), Kind: events.DaemonStopped})
+	history.Close() // ends events.follow streams after daemon_stopped
 
 	ipcCtx, cancel := context.WithTimeout(context.Background(), ipcShutdownWait)
 	srv.Shutdown(ipcCtx)

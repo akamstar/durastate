@@ -22,6 +22,12 @@ type result struct {
 // runApp executes the CLI with a controlled environment.
 func runApp(t *testing.T, env map[string]string, args ...string) result {
 	t.Helper()
+	return runAppWith(t, nil, env, args...)
+}
+
+// runAppWith is runApp with a hook to adjust the app before it runs.
+func runAppWith(t *testing.T, setup func(*app), env map[string]string, args ...string) result {
+	t.Helper()
 	var envList []string
 	for k, v := range env {
 		envList = append(envList, k+"="+v)
@@ -29,6 +35,9 @@ func runApp(t *testing.T, env map[string]string, args ...string) result {
 	a := &app{
 		paths:    paths.Resolver{GOOS: "linux", Getenv: func(k string) string { return env[k] }},
 		loadOpts: config.Options{Env: envList, GOOS: "linux"},
+	}
+	if setup != nil {
+		setup(a)
 	}
 	var out, errOut bytes.Buffer
 	cmd := newRootCmd(a)

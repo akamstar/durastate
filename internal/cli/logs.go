@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/akamstar/durastate/internal/config"
+	"github.com/akamstar/durastate/internal/ipc"
 	"github.com/akamstar/durastate/internal/logs"
 	"github.com/akamstar/durastate/internal/paths"
+	"github.com/akamstar/durastate/pkg/api"
 	"github.com/spf13/cobra"
 )
 
@@ -37,7 +39,10 @@ func newLogsCmd(a *app) *cobra.Command {
 		Use:   "logs <service[:n]>",
 		Short: "Show the output of a service",
 		Long: `Show the output of a service, read from its log files. Without an
-instance number, every instance of the service is shown, merged by time.`,
+instance number, every instance of the service is shown, merged by time.
+
+With -f, new lines come from the daemon when it answers, from the files
+otherwise.`,
 		Example: `  dstate logs api:1 -f
   dstate logs api --stderr --since 1h
   dstate logs worker -n 0 --grep "Exception|Error"`,
@@ -108,6 +113,14 @@ func (a *app) showLogs(ctx context.Context, target string, o logsOptions, stdout
 		_, _ = fmt.Fprintf(stderr, "no logs yet for %s in %s\n", target, dir)
 		return nil
 	}
+	p := &recordPrinter{w: stdout, asJSON: o.asJSON, prefix: len(sources) > 1}
+
+	if o.follow {
+		if c, err := a.connect(ctx); err == nil {
+			defer func() { _ = c.Close() }()
+			return a.followDaemon(ctx, c, target, svc.Logs.Timestamps, o, sources, q, p, stderr)
+		}
+	}
 
 	// Followers start before the history is read, so that no line written
 	// in between is lost (it may show twice instead).
@@ -119,7 +132,6 @@ func (a *app) showLogs(ctx context.Context, target string, o logsOptions, stdout
 			fls = append(fls, fl)
 		}
 	}
-	p := &recordPrinter{w: stdout, asJSON: o.asJSON, prefix: len(sources) > 1}
 	recs, err := logs.Read(sources, q)
 	if err != nil {
 		return err
@@ -131,6 +143,60 @@ func (a *app) showLogs(ctx context.Context, target string, o logsOptions, stdout
 		return nil
 	}
 	return a.followLogs(ctx, fls, q, p)
+}
+
+// followDaemon prints the history from the files, then the new lines sent
+// by the daemon. The daemon first sends the lines it got since the files
+// were read: a line may show twice, none is missed.
+func (a *app) followDaemon(ctx context.Context, c *ipc.Client, target string, stamps bool, o logsOptions,
+	sources []logs.Source, q logs.Query, p *recordPrinter, stderr io.Writer) error {
+	ctx, stop := a.interruptible(ctx)
+	defer stop()
+	since := time.Now()
+	recs, err := logs.Read(sources, q)
+	if err != nil {
+		return err
+	}
+	for _, r := range recs {
+		p.print(r)
+	}
+	s, err := c.Stream(ctx, api.MethodLogsFollow, api.LogsFollowParams{Target: target, Stdout: o.stdout, Stderr: o.stderr, Since: &since})
+	if err != nil {
+		return callError(err, 0)
+	}
+	defer s.Close()
+	var dropped uint64
+	for {
+		var l api.LogLine
+		err := s.Next(ctx, &l)
+		switch {
+		case err == io.EOF:
+			_, _ = fmt.Fprintln(stderr, "[dstate] the daemon stopped")
+			return nil
+		case ctx.Err() != nil:
+			return nil // interrupted
+		case err != nil:
+			return callError(err, 0)
+		}
+		if n := s.Dropped(); n > dropped {
+			_, _ = fmt.Fprintf(stderr, "[dstate] %d lines dropped\n", n-dropped)
+			dropped = n
+		}
+		r := logs.RecordOf(l.Instance, logs.Line{Time: l.Time, Stream: streamOf(l.Stream), Text: []byte(l.Line), Truncated: l.Truncated}, stamps)
+		if q.Match == nil || q.Match(r.Text) {
+			p.print(r)
+		}
+	}
+}
+
+func streamOf(s string) logs.Stream {
+	switch s {
+	case api.StreamStdout:
+		return logs.Stdout
+	case api.StreamStderr:
+		return logs.Stderr
+	}
+	return logs.System
 }
 
 // followLogs prints new lines until an interrupt or the end of ctx.

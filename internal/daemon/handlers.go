@@ -29,7 +29,6 @@ const (
 type handlers struct {
 	sup     *supervisor.Supervisor
 	logs    *logs.Manager
-	bus     *events.Bus
 	history *events.History
 	info    api.DaemonInfo
 	log     *slog.Logger
@@ -77,7 +76,11 @@ func (h *handlers) status(c *ipc.Call) (any, error) {
 	}
 	out := api.StatusResult{Instances: make([]api.InstanceStatus, 0, len(sts))}
 	for _, st := range sts {
-		out.Instances = append(out.Instances, instanceStatus(st))
+		is := instanceStatus(st)
+		if svc := h.sup.Service(st.Service); svc != nil {
+			is.StopTimeoutMS = time.Duration(svc.Config().StopTimeout).Milliseconds()
+		}
+		out.Instances = append(out.Instances, is)
 	}
 	return out, nil
 }
@@ -235,7 +238,8 @@ func (h *handlers) logsFollow(c *ipc.Call) error {
 		return err
 	}
 	var f logs.Filter
-	if _, err := h.instances(p.Target); err != nil {
+	names, err := h.instances(p.Target)
+	if err != nil {
 		return err
 	}
 	if strings.Contains(p.Target, ":") {
@@ -246,6 +250,12 @@ func (h *handlers) logsFollow(c *ipc.Call) error {
 	keep := streams(p.Stdout, p.Stderr)
 	sub := h.logs.Subscribe(f, followBuffer)
 	defer sub.Close()
+	if p.Since != nil {
+		// Subscribed first: a line may come twice, never be missed.
+		for _, l := range h.recent(names, *p.Since, keep) {
+			c.Send(l)
+		}
+	}
 	reported := 0
 	send := func(e logs.Entry) {
 		if n := sub.Dropped(); n > reported {
@@ -269,6 +279,21 @@ func (h *handlers) logsFollow(c *ipc.Call) error {
 	}
 }
 
+// recent returns the lines kept in memory for instances at or after since,
+// oldest first.
+func (h *handlers) recent(instances []string, since time.Time, keep func(logs.Stream) bool) []api.LogLine {
+	var out []api.LogLine
+	for _, name := range instances {
+		for _, l := range h.logs.Tail(name, 0, keep) {
+			if !l.Time.Before(since) {
+				out = append(out, logLine(name, l))
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b api.LogLine) int { return a.Time.Compare(b.Time) })
+	return out
+}
+
 func (h *handlers) eventsList(c *ipc.Call) (any, error) {
 	var p api.EventsListParams
 	if err := c.Decode(&p); err != nil {
@@ -285,14 +310,28 @@ func (h *handlers) eventsList(c *ipc.Call) (any, error) {
 	return out, nil
 }
 
-// eventsFollow streams new events. When the server shuts down, the events
-// already received are sent first: a follower sees daemon_stopped.
+// eventsFollow streams the selected history, then new events, with no gap
+// or duplicate. The stream ends when the history is closed, once the
+// daemon published daemon_stopped.
 func (h *handlers) eventsFollow(c *ipc.Call) error {
-	sub := h.bus.Subscribe(followBuffer)
-	defer sub.Close()
+	var p api.EventsFollowParams
+	if err := c.Decode(&p); err != nil {
+		return err
+	}
+	var since time.Time
+	if p.Since != nil {
+		since = *p.Since
+	}
+	past, f := h.history.Follow(p.N, since, followBuffer)
+	defer f.Close()
+	if p.History {
+		for _, e := range past {
+			c.Send(event(e))
+		}
+	}
 	var reported uint64
-	return forward(c.Ctx, sub.C(), func(e events.Event) {
-		if n := sub.Dropped(); n > reported {
+	return forward(c.Ctx, f.C(), func(e events.Event) {
+		if n := f.Dropped(); n > reported {
 			c.AddDropped(n - reported)
 			reported = n
 		}
@@ -300,21 +339,28 @@ func (h *handlers) eventsFollow(c *ipc.Call) error {
 	})
 }
 
-// forward sends the events of ch until ctx ends, then the events already
-// waiting in ch, and returns ctx.Err().
+// forward sends the events of ch until ch is closed (nil is returned) or
+// ctx ends; then the events already waiting are sent and ctx.Err() is
+// returned.
 func forward(ctx context.Context, ch <-chan events.Event, send func(events.Event)) error {
 	for {
 		select {
 		case <-ctx.Done():
 			for {
 				select {
-				case e := <-ch:
+				case e, ok := <-ch:
+					if !ok {
+						return ctx.Err()
+					}
 					send(e)
 				default:
 					return ctx.Err()
 				}
 			}
-		case e := <-ch:
+		case e, ok := <-ch:
+			if !ok {
+				return nil
+			}
 			send(e)
 		}
 	}

@@ -27,6 +27,9 @@ type InstanceStatus struct {
 	LastExit    *ExitStatus `json:"last_exit,omitempty"`
 	LastStop    *StopReport `json:"last_stop,omitempty"`
 	Override    string      `json:"override,omitempty"` // runtime override, e.g. "stopped" (plan 02b)
+	// StopTimeoutMS is the stop_timeout of the service: clients size their
+	// wait on service.stop and service.restart with it.
+	StopTimeoutMS int64 `json:"stop_timeout_ms,omitempty"`
 	// Resource usage, filled by the metrics collector when available.
 	CPUPercent  *float64 `json:"cpu_percent,omitempty"`
 	MemoryBytes *uint64  `json:"memory_bytes,omitempty"`

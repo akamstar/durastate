@@ -1,12 +1,17 @@
 package cli
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"runtime"
+	"time"
 
 	"github.com/spf13/cobra"
 )
+
+// versionDialTimeout bounds the daemon lookup of "dstate version": it must
+// stay quick when no daemon answers.
+const versionDialTimeout = time.Second
 
 type versionOutput struct {
 	Version string `json:"version"`
@@ -15,15 +20,20 @@ type versionOutput struct {
 	Go      string `json:"go"`
 	OS      string `json:"os"`
 	Arch    string `json:"arch"`
+	// Daemon fields, when a daemon answers.
+	Daemon         string `json:"daemon,omitempty"`
+	DaemonProtocol int    `json:"daemon_protocol,omitempty"`
 }
 
-func newVersionCmd(info BuildInfo) *cobra.Command {
+func newVersionCmd(a *app) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Print version information",
+		Long:  "Print version information, and the version of the daemon when it answers.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			info := a.info
 			out := versionOutput{
 				Version: orDefault(info.Version, "dev"),
 				Commit:  orDefault(info.Commit, "none"),
@@ -32,14 +42,21 @@ func newVersionCmd(info BuildInfo) *cobra.Command {
 				OS:      runtime.GOOS,
 				Arch:    runtime.GOARCH,
 			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), versionDialTimeout)
+			if c, err := a.connect(ctx); err == nil {
+				out.Daemon, out.DaemonProtocol = c.Hello().Daemon, c.Hello().ProtocolVersion
+				_ = c.Close()
+			}
+			cancel()
 			w := cmd.OutOrStdout()
 			if asJSON {
-				enc := json.NewEncoder(w)
-				enc.SetIndent("", "  ")
-				return enc.Encode(out)
+				return printJSON(w, out)
 			}
 			_, err := fmt.Fprintf(w, "dstate %s (commit %s, built %s, %s, %s/%s)\n",
 				out.Version, out.Commit, out.Date, out.Go, out.OS, out.Arch)
+			if err == nil && out.Daemon != "" {
+				_, err = fmt.Fprintf(w, "daemon: %s (protocol %d)\n", out.Daemon, out.DaemonProtocol)
+			}
 			return err
 		},
 	}

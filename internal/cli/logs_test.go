@@ -10,6 +10,7 @@ import (
 
 	"github.com/akamstar/durastate/internal/config"
 	"github.com/akamstar/durastate/internal/paths"
+	"github.com/akamstar/durastate/internal/testutil/ipctest"
 )
 
 const logsConfig = `services:
@@ -186,7 +187,8 @@ func TestLogsFollow(t *testing.T) {
 	cmd := newRootCmd(a)
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
-	cmd.SetArgs([]string{"logs", "plain:1", "-f", "-n", "1", "--config", cfg, "--log-dir", dir})
+	// No daemon answers: the files are followed.
+	cmd.SetArgs([]string{"logs", "plain:1", "-f", "-n", "1", "--config", cfg, "--log-dir", dir, "--ipc", ipctest.Address(t)})
 	done := make(chan error, 1)
 	go func() { done <- cmd.Execute() }()
 
