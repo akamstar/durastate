@@ -11,3 +11,10 @@ type ListenConfig struct {
 // ErrAddressInUse is returned by Listen when another daemon already
 // listens on the address.
 var ErrAddressInUse = errors.New("another dstate daemon is already listening")
+
+func (cfg ListenConfig) group() string {
+	if cfg.Group == "" {
+		return DefaultGroup
+	}
+	return cfg.Group
+}

@@ -67,13 +67,6 @@ func Listen(cfg ListenConfig) (net.Listener, IdentifyFunc, error) {
 	return l, newIdentifier(own, group), nil
 }
 
-func (cfg ListenConfig) group() string {
-	if cfg.Group == "" {
-		return DefaultGroup
-	}
-	return cfg.Group
-}
-
 // lookupGroup returns the SID of a local or domain group, or nil when no
 // group has this name (an account that is not a group does not count).
 func lookupGroup(name string) *windows.SID {
