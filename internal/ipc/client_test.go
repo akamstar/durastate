@@ -578,3 +578,19 @@ func TestClientNoLeak(t *testing.T) {
 	waitConns(t, ts.Server, 0)
 	waitGoroutines(t, base)
 }
+
+func TestCallWithDoneContext(t *testing.T) {
+	ts := startServer(t, Options{})
+	c := dialTest(t, ts)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.Call(ctx, "status", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	c.mu.Lock()
+	sent := c.nextID
+	c.mu.Unlock()
+	if sent != 1 { // hello only
+		t.Errorf("%d requests sent, want hello only", sent)
+	}
+}

@@ -24,6 +24,9 @@ type IdentifyFunc func(net.Conn) (Identity, error)
 
 // Method is a call the server exposes. Exactly one of Call and Stream is
 // set. Role is the minimal role required, checked before params are read.
+// A handler must return once its Ctx ends; returning Ctx.Err() then is not
+// a failure (a stream ends normally). Errors of type *api.Error reach the
+// client as is, any other error as "internal".
 type Method struct {
 	Role   api.Role
 	Call   func(*Call) (any, error) // nil result means {"ok":true}

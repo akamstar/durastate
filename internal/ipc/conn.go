@@ -50,8 +50,9 @@ func (c *conn) serve() {
 
 // queue adds a response to the output queue. Droppable messages (stream
 // items) may fill three quarters of it and are refused beyond. Any other
-// message that does not fit means the client stopped reading: the
-// connection is closed.
+// message is always accepted in an empty queue, whatever its size; when it
+// does not fit behind others, the client stopped reading: the connection
+// is closed.
 func (c *conn) queue(resp api.Response, droppable bool) bool {
 	b, err := encode(resp)
 	if err != nil {
@@ -67,7 +68,7 @@ func (c *conn) queue(resp api.Response, droppable bool) bool {
 	if droppable {
 		limit -= limit / 4 // headroom for responses and end of streams
 	}
-	if c.outSize+len(b) > limit {
+	if c.outSize+len(b) > limit && (droppable || c.outSize > 0) {
 		if droppable {
 			return false
 		}
@@ -265,14 +266,22 @@ func (c *conn) run(call *Call, method string, m Method) {
 		c.calls.Done()
 	}()
 	result, err := c.invoke(call, method, m)
-	if m.Stream != nil {
-		if err == nil {
-			if n := call.dropped.Load(); n > 0 {
-				c.queue(api.Response{ID: call.id, Dropped: n}, false)
-			}
-			c.queue(api.Response{ID: call.id, End: true}, false)
-			return
+	if aerr, ok := err.(*api.Error); ok && aerr == nil {
+		err = nil // typed nil: the handler meant success
+	}
+	// Returning the context error after a cancellation is the normal way
+	// for a handler to stop: not a failure.
+	cancelled := err != nil && call.Ctx.Err() != nil && errors.Is(err, call.Ctx.Err())
+	if m.Stream != nil && (err == nil || cancelled) {
+		if n := call.dropped.Load(); n > 0 {
+			c.queue(api.Response{ID: call.id, Dropped: n}, false)
 		}
+		c.queue(api.Response{ID: call.id, End: true}, false)
+		return
+	}
+	if cancelled {
+		c.queue(api.Response{ID: call.id, Error: api.Errorf(api.CodeUnavailable, "%s cancelled", method)}, false)
+		return
 	}
 	if err != nil {
 		c.queue(api.Response{ID: call.id, Error: c.toAPIError(method, err)}, false)

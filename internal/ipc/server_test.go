@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"runtime"
@@ -345,7 +346,7 @@ func TestHelloTimeout(t *testing.T) {
 	clk := fakeclock.New(time.Now())
 	ts := startServer(t, Options{Clock: clk})
 	cl := ts.connect(t)
-	clk.BlockUntil(1)
+	waitAtLeastTimers(t, clk, 1)
 	clk.Advance(DefaultHelloTimeout - time.Millisecond)
 	select {
 	case <-cl.closed:
@@ -369,10 +370,22 @@ func TestHelloStopsTimer(t *testing.T) {
 
 func waitNoTimers(t *testing.T, clk *fakeclock.Clock) {
 	t.Helper()
+	waitTimers(t, clk, func(n int) bool { return n == 0 }, "no timer")
+}
+
+// waitAtLeastTimers is a bounded fakeclock.BlockUntil: a regression fails
+// the test instead of hanging the suite.
+func waitAtLeastTimers(t *testing.T, clk *fakeclock.Clock, n int) {
+	t.Helper()
+	waitTimers(t, clk, func(p int) bool { return p >= n }, fmt.Sprintf("%d timers", n))
+}
+
+func waitTimers(t *testing.T, clk *fakeclock.Clock, ok func(int) bool, want string) {
+	t.Helper()
 	deadline := time.Now().Add(wait)
-	for clk.Pending() != 0 {
+	for !ok(clk.Pending()) {
 		if time.Now().After(deadline) {
-			t.Fatal("timer still pending")
+			t.Fatalf("%d timers pending, want %s", clk.Pending(), want)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -840,7 +853,7 @@ func TestShutdownGraceExpires(t *testing.T) {
 		ts.Shutdown(context.Background())
 		close(shut)
 	}()
-	clk.BlockUntil(1)
+	waitAtLeastTimers(t, clk, 1)
 	clk.Advance(DefaultShutdownGrace)
 	select {
 	case <-shut:
@@ -883,14 +896,68 @@ func waitInFlight(t *testing.T, s *Server, n int) {
 	}
 }
 
-type failingListener struct{ pipeListener }
+// flakyListener fails its first Accept calls, then works.
+type flakyListener struct {
+	*pipeListener
+	fails atomic.Int64
+}
 
-func (*failingListener) Accept() (net.Conn, error) { return nil, errors.New("accept failed") }
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.fails.Add(-1) >= 0 {
+		return nil, errors.New("accept failed")
+	}
+	return l.pipeListener.Accept()
+}
 
-func TestServeAcceptError(t *testing.T) {
+func TestServeRetriesAccept(t *testing.T) {
 	ts := startServer(t, Options{})
-	if err := ts.Serve(&failingListener{}); err == nil || err.Error() != "accept failed" {
+	fl := &flakyListener{pipeListener: newPipeListener()}
+	fl.fails.Store(3)
+	served := make(chan error, 1)
+	go func() { served <- ts.Serve(fl) }()
+
+	cl := &testClient{t: t, nc: fl.dial(t), resps: make(chan api.Response, 16), closed: make(chan struct{})}
+	t.Cleanup(func() { _ = cl.nc.Close() })
+	cl.resume()
+	cl.hello()
+	if n := strings.Count(ts.logs.String(), "accept failed, retrying"); n != 3 {
+		t.Errorf("%d retries logged, want 3:\n%s", n, ts.logs)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	ts.Shutdown(ctx)
+	if err := <-served; !errors.Is(err, ErrServerClosed) {
 		t.Errorf("Serve = %v", err)
+	}
+}
+
+func TestServeRetryStopsOnShutdown(t *testing.T) {
+	clk := fakeclock.New(time.Now())
+	ts := startServer(t, Options{Clock: clk})
+	fl := &flakyListener{pipeListener: newPipeListener()}
+	fl.fails.Store(1 << 40)
+	served := make(chan error, 1)
+	go func() { served <- ts.Serve(fl) }()
+	waitAtLeastTimers(t, clk, 1) // waiting before the next Accept
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	ts.Shutdown(ctx)
+	select {
+	case err := <-served:
+		if !errors.Is(err, ErrServerClosed) {
+			t.Errorf("Serve = %v", err)
+		}
+	case <-time.After(wait):
+		t.Fatal("Serve still retrying after Shutdown")
+	}
+}
+
+func TestServeListenerClosed(t *testing.T) {
+	ts := startServer(t, Options{})
+	l := newPipeListener()
+	_ = l.Close()
+	if err := ts.Serve(l); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Serve = %v, want net.ErrClosed", err)
 	}
 }
 
@@ -919,4 +986,97 @@ func TestCounter(t *testing.T) {
 	}
 	c.Done()
 	<-c.zero()
+}
+
+func TestLargeResponse(t *testing.T) {
+	big := strings.Repeat("a", 5000)
+	ts := startServer(t, Options{WriteQueue: 1024, Methods: Methods{
+		"big": {Role: api.RoleOperator, Call: func(*Call) (any, error) { return big, nil }},
+	}})
+	cl := ts.connect(t)
+	cl.hello()
+	for id := int64(2); id < 4; id++ {
+		cl.send(id, "big", nil)
+		wantResult(t, cl.recv(), id, `"`+big+`"`)
+	}
+}
+
+func TestTypedNilError(t *testing.T) {
+	ts := startServer(t, Options{Methods: Methods{
+		"typednil": {Role: api.RoleOperator, Call: func(*Call) (any, error) {
+			var aerr *api.Error
+			return "fine", aerr
+		}},
+		"typednilStream": {Role: api.RoleOperator, Stream: func(c *Call) error {
+			var aerr *api.Error
+			c.Send(1)
+			return aerr
+		}},
+	}})
+	cl := ts.connect(t)
+	cl.hello()
+	cl.send(2, "typednil", nil)
+	wantResult(t, cl.recv(), 2, `"fine"`)
+	cl.send(3, "typednilStream", nil)
+	if r := cl.recv(); string(r.Stream) != "1" {
+		t.Fatalf("item = %+v", r)
+	}
+	if r := cl.recv(); r.ID != 3 || !r.End {
+		t.Fatalf("end = %+v", r)
+	}
+}
+
+func TestCancelledHandlerReturnsContextError(t *testing.T) {
+	started := make(chan struct{}, 2)
+	ts := startServer(t, Options{Methods: Methods{
+		"follow": {Role: api.RoleOperator, Stream: func(c *Call) error {
+			started <- struct{}{}
+			<-c.Ctx.Done()
+			return c.Ctx.Err()
+		}},
+		"wait": {Role: api.RoleOperator, Call: func(c *Call) (any, error) {
+			started <- struct{}{}
+			<-c.Ctx.Done()
+			return nil, fmt.Errorf("waiting: %w", c.Ctx.Err())
+		}},
+	}})
+	cl := ts.connect(t)
+	cl.hello()
+
+	cl.send(2, "follow", nil)
+	<-started
+	cl.send(3, api.MethodCancel, api.CancelParams{ID: 2})
+	cl.send(4, "wait", nil)
+	<-started
+	cl.send(5, api.MethodCancel, api.CancelParams{ID: 4})
+	seen := map[string]bool{}
+	for range 4 {
+		r := cl.recv()
+		switch {
+		case r.ID == 2 && r.End:
+			seen["stream end"] = true
+		case r.ID == 4 && r.Error != nil && r.Error.Code == api.CodeUnavailable:
+			seen["call cancelled"] = true
+		case (r.ID == 3 || r.ID == 5) && string(r.Result) == `{"ok":true}`:
+		default:
+			t.Fatalf("unexpected %+v (error %v)", r, r.Error)
+		}
+	}
+	if !seen["stream end"] || !seen["call cancelled"] {
+		t.Errorf("seen %v", seen)
+	}
+	if strings.Contains(ts.logs.String(), "request failed") {
+		t.Errorf("a cancellation was logged as a failure:\n%s", ts.logs)
+	}
+}
+
+func TestHandlerContextErrorWithoutCancel(t *testing.T) {
+	// A context error that does not come from the request is a failure.
+	ts := startServer(t, Options{Methods: Methods{
+		"inner": {Role: api.RoleOperator, Stream: func(*Call) error { return context.Canceled }},
+	}})
+	cl := ts.connect(t)
+	cl.hello()
+	cl.send(2, "inner", nil)
+	wantError(t, cl.recv(), 2, api.CodeInternal)
 }

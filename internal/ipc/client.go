@@ -116,6 +116,9 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 }
 
 func (c *Client) call(ctx context.Context, method string, params, result any, cancelOnAbort bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	raw, err := marshalParams(params)
 	if err != nil {
 		return err

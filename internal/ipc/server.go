@@ -23,6 +23,9 @@ const (
 	DefaultWriteQueue    = 4 << 20
 	DefaultHelloTimeout  = 5 * time.Second
 	DefaultShutdownGrace = 2 * time.Second
+
+	acceptMinDelay = 5 * time.Millisecond
+	acceptMaxDelay = time.Second
 )
 
 // Options configures a Server. Identify is required.
@@ -102,18 +105,35 @@ func (s *Server) Serve(l net.Listener) error {
 	s.listeners[l] = struct{}{}
 	s.mu.Unlock()
 
+	var delay time.Duration
 	for {
 		nc, err := l.Accept()
 		if err != nil {
 			s.mu.Lock()
 			closed := s.closed
-			delete(s.listeners, l)
-			s.mu.Unlock()
-			if closed {
-				return ErrServerClosed
+			if closed || errors.Is(err, net.ErrClosed) {
+				delete(s.listeners, l)
 			}
-			return err
+			s.mu.Unlock()
+			switch {
+			case closed:
+				return ErrServerClosed
+			case errors.Is(err, net.ErrClosed):
+				return err
+			}
+			// A client that leaves while connecting makes one Accept fail:
+			// keep serving, with a growing delay if the error persists.
+			delay = min(max(2*delay, acceptMinDelay), acceptMaxDelay)
+			s.log.Warn("ipc: accept failed, retrying", "error", err, "delay", delay)
+			timer := s.opts.Clock.NewTimer(delay)
+			select {
+			case <-timer.C():
+			case <-s.stopping.Done():
+				timer.Stop()
+			}
+			continue
 		}
+		delay = 0
 		s.mu.Lock()
 		switch {
 		case s.closed:
