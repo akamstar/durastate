@@ -56,6 +56,35 @@ func TestHost(t *testing.T) {
 	}
 }
 
+func TestIPCAddress(t *testing.T) {
+	tests := []struct {
+		goos string
+		env  map[string]string
+		want string
+	}{
+		{"windows", nil, `\\.\pipe\dstate`},
+		{"windows", map[string]string{EnvHome: `E:\dstate`}, `\\.\pipe\dstate`}, // pipe names are global
+		{"windows", map[string]string{EnvIPC: `\\.\pipe\dstate-test`}, `\\.\pipe\dstate-test`},
+		{"linux", nil, "/run/dstate/dstate.sock"},
+		{"linux", map[string]string{EnvHome: "/opt/dstate"}, "/opt/dstate/dstate.sock"},
+		{"darwin", nil, "/var/run/dstate.sock"},
+		{"darwin", map[string]string{EnvHome: "/Users/me/dstate"}, "/Users/me/dstate/dstate.sock"},
+		{"freebsd", nil, "/var/run/dstate.sock"},
+		{"linux", map[string]string{EnvHome: "/opt/dstate", EnvIPC: "/tmp/d.sock"}, "/tmp/d.sock"},
+	}
+	for _, tt := range tests {
+		if tt.goos == runtime.GOOS && tt.goos != "windows" && tt.env[EnvIPC] == "" {
+			tt.want = filepath.Clean(tt.want)
+		}
+		if got := resolver(tt.goos, tt.env).IPCAddress(); got != tt.want {
+			t.Errorf("%s %v: got %q, want %q", tt.goos, tt.env, got, tt.want)
+		}
+	}
+	if PipeName != `\\.\pipe\dstate` {
+		t.Errorf("PipeName = %q", PipeName)
+	}
+}
+
 func TestLogDir(t *testing.T) {
 	tests := []struct {
 		goos string

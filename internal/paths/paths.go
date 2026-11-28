@@ -15,7 +15,11 @@ const (
 	EnvConfig = "DSTATE_CONFIG"  // config file path
 	EnvHome   = "DSTATE_HOME"    // directory holding dstate.yaml
 	EnvLogDir = "DSTATE_LOG_DIR" // log directory
+	EnvIPC    = "DSTATE_IPC"     // daemon address: pipe name or socket path
 )
+
+// PipeName is the default daemon address on Windows.
+const PipeName = `\\.\pipe\dstate`
 
 // Resolver computes paths from an environment and a target OS, so that
 // every OS can be tested on any machine.
@@ -73,6 +77,30 @@ func (r Resolver) LogDir() string {
 		return "/Library/Logs/dstate"
 	default:
 		return "/var/log/dstate"
+	}
+}
+
+// IPCAddress returns the daemon address: DSTATE_IPC, then on Unix
+// DSTATE_HOME/dstate.sock when DSTATE_HOME is set (portable mode), or the
+// OS default. Pipe names are global on Windows: DSTATE_HOME does not
+// change them.
+func (r Resolver) IPCAddress() string {
+	if a := r.Getenv(EnvIPC); a != "" {
+		return a
+	}
+	switch r.GOOS {
+	case "windows":
+		return PipeName
+	case "linux":
+		if h := r.Getenv(EnvHome); h != "" {
+			return r.join(h, "dstate.sock")
+		}
+		return "/run/dstate/dstate.sock"
+	default:
+		if h := r.Getenv(EnvHome); h != "" {
+			return r.join(h, "dstate.sock")
+		}
+		return "/var/run/dstate.sock"
 	}
 }
 

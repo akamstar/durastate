@@ -357,6 +357,27 @@ func TestHelloTimeout(t *testing.T) {
 	cl.waitClosed()
 }
 
+func TestHelloSlowIdentify(t *testing.T) {
+	clk := fakeclock.New(time.Now())
+	identifying := make(chan struct{})
+	release := make(chan struct{})
+	ts := startServer(t, Options{Clock: clk, Identify: func(net.Conn) (Identity, error) {
+		close(identifying)
+		<-release
+		return Identity{User: "slow", Role: api.RoleOperator}, nil
+	}})
+	cl := ts.connect(t)
+	cl.send(1, api.MethodHello, api.HelloParams{ProtocolVersion: 1})
+	<-identifying
+	waitNoTimers(t, clk)
+	clk.Advance(10 * DefaultHelloTimeout)
+	close(release)
+	r := cl.recv()
+	if r.Error != nil {
+		t.Fatalf("hello refused after a slow identification: %v", r.Error)
+	}
+}
+
 func TestHelloStopsTimer(t *testing.T) {
 	clk := fakeclock.New(time.Now())
 	ts := startServer(t, Options{Clock: clk})

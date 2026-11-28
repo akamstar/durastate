@@ -151,7 +151,8 @@ func (c *conn) readLoop() {
 func (c *conn) hello(lr *lineReader) bool {
 	timer := c.srv.opts.Clock.NewTimer(c.srv.opts.HelloTimeout)
 	said := make(chan struct{})
-	defer close(said)
+	stopTimer := sync.OnceFunc(func() { close(said) })
+	defer stopTimer()
 	go func() {
 		select {
 		case <-timer.C():
@@ -166,10 +167,13 @@ func (c *conn) hello(lr *lineReader) bool {
 	if err != nil {
 		return false
 	}
+	// The client did its part: identification time (an account lookup can
+	// be slow) does not count against it.
+	stopTimer()
 	id, err := c.srv.opts.Identify(c.nc)
 	if err != nil {
-		c.srv.log.Warn("ipc: cannot identify client", "error", err)
-		id = Identity{Role: api.RoleNone}
+		id.Role = api.RoleNone // fail closed, keep what was read for the log
+		c.srv.log.Warn("ipc: cannot identify client", "user", id.User, "pid", id.PID, "error", err)
 	}
 	c.id = id
 	req, aerr := decodeRequest(line)
