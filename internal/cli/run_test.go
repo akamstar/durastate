@@ -11,6 +11,7 @@ import (
 	"github.com/akamstar/durastate/internal/config"
 	"github.com/akamstar/durastate/internal/paths"
 	"github.com/akamstar/durastate/internal/testutil/fixture"
+	"github.com/akamstar/durastate/internal/testutil/ipctest"
 )
 
 func TestMain(m *testing.M) {
@@ -30,6 +31,7 @@ type runResult struct {
 func startRun(t *testing.T, yaml string, args ...string) *runResult {
 	t.Helper()
 	t.Setenv(fixture.EnvVar, "1") // inherited by the services
+	t.Setenv(paths.EnvIPC, ipctest.Address(t))
 	dir := t.TempDir()
 	path := writeFile(t, dir, "dstate.yaml", yaml)
 	r := &runResult{logDir: filepath.Join(dir, "logs"), stdout: &syncBuffer{}, stderr: &syncBuffer{},
@@ -237,7 +239,8 @@ func TestRunContextCancel(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var stderr syncBuffer
-	a := &app{signals: func() (<-chan os.Signal, func()) { return nil, func() {} }}
+	t.Setenv(paths.EnvIPC, ipctest.Address(t))
+	a := &app{paths: paths.Host(), signals: func() (<-chan os.Signal, func()) { return nil, func() {} }}
 	done := make(chan error, 1)
 	go func() { done <- a.runDaemon(ctx, cfg, runOptions{logDir: t.TempDir()}, &syncBuffer{}, &stderr) }()
 	deadline := time.Now().Add(20 * time.Second)

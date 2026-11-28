@@ -170,6 +170,7 @@ func stopAll(ctx context.Context, insts []*Instance, stop func(*Instance, contex
 		go func() {
 			defer wg.Done()
 			reports[i] = stop(inst, ctx, g)
+			reports[i].Instance = inst.Name()
 		}()
 	}
 	wg.Wait()

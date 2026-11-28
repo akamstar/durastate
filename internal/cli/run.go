@@ -2,20 +2,17 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/akamstar/durastate/internal/config"
-	"github.com/akamstar/durastate/internal/events"
+	"github.com/akamstar/durastate/internal/daemon"
 	"github.com/akamstar/durastate/internal/logs"
 	"github.com/akamstar/durastate/internal/paths"
 	"github.com/akamstar/durastate/internal/proc"
-	"github.com/akamstar/durastate/internal/supervisor"
 	"github.com/spf13/cobra"
 )
 
@@ -72,13 +69,6 @@ func (a *app) interrupts() (<-chan os.Signal, func()) {
 	return c, func() { signal.Stop(c) }
 }
 
-func (a *app) manager() (proc.Manager, error) {
-	if a.newManager != nil {
-		return a.newManager()
-	}
-	return proc.NewManager()
-}
-
 // runDaemon supervises cfg until ctx ends or an interrupt arrives, then
 // stops every service. A second interrupt kills what is still running.
 func (a *app) runDaemon(ctx context.Context, cfg *config.Config, o runOptions, stdout, stderr io.Writer) error {
@@ -93,110 +83,42 @@ func (a *app) runDaemon(ctx context.Context, cfg *config.Config, o runOptions, s
 	if dir == "" {
 		dir = a.paths.LogDir()
 	}
-	dlog, err := logs.OpenDaemonLog(dir, nil, func(msg string, err error) {
-		_, _ = fmt.Fprintf(stderr, "%s: %s: %v\n", logs.DaemonLogName, msg, err)
-	})
-	if err != nil {
-		return fmt.Errorf("cannot write to the log directory: %w (choose another one with --log-dir or $%s)", err, paths.EnvLogDir)
+	var mgr proc.Manager
+	if a.newManager != nil {
+		var err error
+		if mgr, err = a.newManager(); err != nil {
+			return err
+		}
 	}
-	defer dlog.Close()
-	log := slog.New(logs.Tee(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}), dlog.Handler(level)))
+	d := daemon.New(cfg, daemon.Options{
+		Version:     "dstate " + orDefault(a.info.Version, "dev"),
+		LogDir:      dir,
+		LogLevel:    level,
+		IPCAddress:  a.paths.IPCAddress(),
+		Quiet:       o.quiet,
+		Interactive: true,
+		Stdout:      stdout,
+		Stderr:      stderr,
+		Manager:     mgr,
+	})
 
 	sigs, stopSignals := a.interrupts()
 	defer stopSignals()
-	mgr, err := a.manager()
-	if err != nil {
-		return err
-	}
-
-	lm := logs.NewManager(logs.Options{Dir: dir, Warn: func(instance, msg string, err error) {
-		if err != nil {
-			log.Warn(msg, "instance", instance, "error", err)
-		} else {
-			log.Info(msg, "instance", instance)
-		}
-	}})
-	lm.Configure(cfg)
-	waitConsole := func() {}
-	if !o.quiet {
-		waitConsole = startConsole(stdout, lm.Subscribe(logs.Filter{}, consoleQueue))
-	}
-	closeLogs := func() {
-		lm.Close() // ends the console subscription
-		waitConsole()
-	}
-
-	bus := events.NewBus()
-	sub := bus.Subscribe(1024)
-	printed := make(chan struct{})
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		defer close(printed)
-		printEvents(log, sub)
-	}()
-	stopEvents := func() {
-		sub.Close()
-		<-printed
-		if n := sub.Dropped(); n > 0 {
-			log.Warn("events dropped", "count", n)
-		}
-	}
-
-	sup, err := supervisor.New(supervisor.Deps{Manager: mgr, Bus: bus, Output: lm.Output}, cfg)
-	if err != nil {
-		closeLogs()
-		stopEvents()
-		return err
-	}
-	lm.Watch(bus)
-	log.Info("logs", "dir", dir)
-	bus.Publish(events.Event{Time: time.Now(), Kind: events.DaemonStarted,
-		Message: fmt.Sprintf("%s, %s", cfg.File, plural(len(cfg.Services), "service"))})
-	sup.StartAll()
-
-	select {
-	case <-sigs:
-	case <-ctx.Done():
-	}
-	log.Info("stopping services, interrupt again to kill them")
-	killCtx, kill := context.WithCancel(context.Background())
-	defer kill()
-	stopped := make(chan struct{})
-	go func() {
-		select {
-		case <-sigs:
-			log.Warn("killing services")
-			kill()
-		case <-stopped:
+		for n := 0; n < 2; n++ {
+			select {
+			case <-sigs:
+			case <-done:
+				return
+			}
+			if n == 0 {
+				d.Shutdown()
+			} else {
+				d.Kill()
+			}
 		}
 	}()
-	sup.Shutdown(killCtx)
-	close(stopped)
-	bus.Publish(events.Event{Time: time.Now(), Kind: events.DaemonStopped})
-	closeLogs()
-	stopEvents()
-	return nil
-}
-
-// printEvents logs each event until the subscription is closed.
-func printEvents(log *slog.Logger, sub *events.Subscription) {
-	for e := range sub.C() {
-		attrs := []any{}
-		if e.Instance != "" {
-			attrs = append(attrs, "instance", e.Instance)
-		}
-		if e.Message != "" {
-			attrs = append(attrs, "detail", e.Message)
-		}
-		log.Log(context.Background(), eventLevel(e.Kind), string(e.Kind), attrs...)
-	}
-}
-
-func eventLevel(k events.Kind) slog.Level {
-	switch k {
-	case events.Crashed, events.StartFailed, events.WaitTimeout:
-		return slog.LevelWarn
-	case events.CrashLoop:
-		return slog.LevelError
-	}
-	return slog.LevelInfo
+	return d.Run(ctx)
 }

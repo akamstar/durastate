@@ -296,7 +296,7 @@ func TestStopGraceful(t *testing.T) {
 	p := h.running(1)
 	h.expect(events.Started)
 	r := h.inst.Stop(context.Background())
-	if !r.Graceful || r.Forced || r.Error != "" {
+	if !r.Graceful || r.Forced || r.Error != "" || r.Instance != h.inst.Name() {
 		t.Fatalf("report %+v", r)
 	}
 	if !reflect.DeepEqual(p.gotSignals(), []config.StopSignal{config.SignalTerm}) {
@@ -306,7 +306,7 @@ func TestStopGraceful(t *testing.T) {
 		t.Error("process not closed")
 	}
 	st := h.inst.Status()
-	if st.State != StateStopped || st.PID != 0 || st.LastStop == nil || !st.LastStop.Graceful {
+	if st.State != StateStopped || st.PID != 0 || st.LastStop == nil || !st.LastStop.Graceful || st.LastStop.Instance != h.inst.Name() {
 		t.Errorf("status %+v", st)
 	}
 	if e := h.expect(events.Stopped)[0]; !strings.Contains(e.Message, "gracefully") {

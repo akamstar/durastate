@@ -503,6 +503,7 @@ func (i *Instance) stop(ctx context.Context, g *stopGroup) StopReport {
 			command: stopCommandSpec(i.svc, i.def, stdout, stderr),
 			group:   g,
 		})
+		r.Instance = i.name
 		st := i.proc.ExitStatus()
 		i.lastExit = &st
 		i.lastStop = &r

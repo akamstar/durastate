@@ -18,6 +18,7 @@ const killWait = 10 * time.Second
 
 // StopReport describes how a process tree was stopped.
 type StopReport struct {
+	Instance    string         // "api:1"; empty when no process was stopped, except from a Service
 	Graceful    bool           // the tree ended before stop_timeout
 	Forced      bool           // killed on timeout or on a forced shutdown
 	Duration    time.Duration  // from the stop request to the end of the tree

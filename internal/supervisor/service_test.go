@@ -102,12 +102,17 @@ func TestServiceStartStop(t *testing.T) {
 	if len(reports) != 3 {
 		t.Fatalf("%d reports", len(reports))
 	}
-	for _, r := range reports {
-		if !r.Graceful {
-			t.Errorf("report %+v", r)
+	for i, r := range reports {
+		if !r.Graceful || r.Instance != names[i] {
+			t.Errorf("report %d: %+v, want graceful for %s", i, r, names[i])
 		}
 	}
 	h.states(s.Status, StateStopped, StateStopped, StateStopped)
+	for i, r := range s.Close(context.Background()) {
+		if r.Instance != names[i] {
+			t.Errorf("close report %d for %q, want %s", i, r.Instance, names[i])
+		}
+	}
 }
 
 func TestServiceStopSharesStopCommand(t *testing.T) {
