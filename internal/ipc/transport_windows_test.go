@@ -256,10 +256,40 @@ func TestPipeSecurityDescriptor(t *testing.T) {
 	got := sd.String()
 	t.Logf("pipe DACL: %s", got)
 	own, _ := currentOwner()
-	for _, want := range []string{";;;SY)", ";;;BA)", ";;;" + own.sid + ")", "(A;;0x12008b;;;BU)"} {
+	for _, want := range []string{";;;SY)", ";;;BA)", ";;;" + sddlTrustee(t, own.sid) + ")", "(A;;0x12008b;;;BU)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("DACL %s lacks %s", got, want)
 		}
+	}
+}
+
+// sddlTrustee returns how SDDL writes a SID: an alias for well-known
+// accounts ("LA" for the built-in Administrator of CI runners), the SID
+// string otherwise.
+func sddlTrustee(t *testing.T, sid string) string {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;FA;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sd.String()
+	return strings.TrimSuffix(s[strings.LastIndex(s, ";")+1:], ")")
+}
+
+func TestSDDLTrustee(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, _, _, err := windows.LookupSID("", host) // the local account domain
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sddlTrustee(t, machine.String()+"-500"); got != "LA" {
+		t.Errorf("built-in Administrator: %q", got)
+	}
+	if got := sddlTrustee(t, "S-1-5-21-1-2-3-1001"); got != "S-1-5-21-1-2-3-1001" {
+		t.Errorf("plain account: %q", got)
 	}
 }
 

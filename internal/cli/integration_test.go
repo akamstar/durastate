@@ -54,9 +54,14 @@ type cliRun struct {
 }
 
 func startCLI(args ...string) *cliRun {
+	return startApp(&app{paths: paths.Host()}, args...)
+}
+
+// startApp runs a command of a in the background; c.sigs interrupts it.
+func startApp(a *app, args ...string) *cliRun {
 	c := &cliRun{name: strings.Join(args, " "), stdout: &syncBuffer{}, stderr: &syncBuffer{},
 		sigs: make(chan os.Signal, 1), done: make(chan error, 1)}
-	a := &app{paths: paths.Host(), signals: func() (<-chan os.Signal, func()) { return c.sigs, func() {} }}
+	a.signals = func() (<-chan os.Signal, func()) { return c.sigs, func() {} }
 	cmd := newRootCmd(a)
 	cmd.SetOut(c.stdout)
 	cmd.SetErr(c.stderr)

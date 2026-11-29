@@ -100,8 +100,12 @@ func TestFollowParams(t *testing.T) {
 }
 
 func TestLogLineInvalidUTF8(t *testing.T) {
+	// The replacement may be written escaped or not, depending on the Go
+	// version: check the decoded value.
 	got := mustMarshal(t, LogLine{Instance: "api:1", Stream: StreamStdout, Line: "a\xffb"})
-	if !strings.Contains(got, `"line":"a\ufffdb"`) {
+	var back LogLine
+	mustUnmarshal(t, got, &back)
+	if back.Line != "a\ufffdb" {
 		t.Errorf("invalid UTF-8 not replaced: %s", got)
 	}
 }

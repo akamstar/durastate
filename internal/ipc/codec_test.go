@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -141,8 +142,11 @@ func TestEncode(t *testing.T) {
 	if !bytes.HasSuffix(b, []byte("\n")) || bytes.Count(b, []byte("\n")) != 1 {
 		t.Fatalf("not one line: %q", b)
 	}
+	// No HTML escaping; the UTF-8 replacement may be escaped or not,
+	// depending on the Go version: check the decoded value.
 	s := string(b)
-	if !strings.Contains(s, `"instance":"a<b>"`) || !strings.Contains(s, `"line":"x&y\ufffd"`) {
+	var back api.LogLine
+	if !strings.Contains(s, `"instance":"a<b>"`) || json.Unmarshal(b, &back) != nil || back.Line != "x&y\ufffd" {
 		t.Errorf("encoded = %s", s)
 	}
 

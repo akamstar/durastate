@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/akamstar/durastate/internal/ipc"
+	"github.com/akamstar/durastate/internal/paths"
 	"github.com/akamstar/durastate/pkg/api"
 )
 
@@ -179,28 +180,16 @@ func TestEventsFollowCommand(t *testing.T) {
 		t.Errorf("params %s", c[0])
 	}
 
-	// An interrupt ends a stream that would go on.
+	// An interrupt ends a stream that would go on. It is sent once the
+	// events are printed: the command may drop what it has not printed yet.
 	f = eventsDaemon(t, func(c *ipc.Call) error { <-c.Ctx.Done(); return c.Ctx.Err() })
-	sigs := make(chan os.Signal, 1)
-	done := make(chan result, 1)
-	go func() {
-		done <- runAppWith(t, func(a *app) {
-			f.setup(a)
-			a.signals = func() (<-chan os.Signal, func()) { return sigs, func() {} }
-		}, nil, "events", "-f")
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(f.called()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	sigs <- os.Interrupt
-	select {
-	case r := <-done:
-		if r.err != nil || !strings.Contains(r.stdout, "crashed api:1") {
-			t.Errorf("interrupted follow: %q, %v", r.stdout, r.err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("events -f ignored the interrupt")
+	a := &app{paths: paths.Resolver{GOOS: "linux", Getenv: func(string) string { return "" }}}
+	f.setup(a)
+	c := startApp(a, "events", "-f")
+	c.waitOutput(t, "backoff api", 1)
+	c.sigs <- os.Interrupt
+	if err := c.wait(t); err != nil || !strings.Contains(c.stdout.String(), "crashed api:1") {
+		t.Errorf("interrupted follow: %q, %v", c.stdout, err)
 	}
 }
 
