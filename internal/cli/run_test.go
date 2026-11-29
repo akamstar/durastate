@@ -15,12 +15,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	runCLIIfRequested() // before the fixture: a daemon process has both variables
 	fixture.RunIfRequested()
 	os.Exit(m.Run())
 }
 
 type runResult struct {
-	logDir         string
+	config, logDir string
 	stdout, stderr *syncBuffer
 	sigs           chan os.Signal
 	done           chan error
@@ -34,7 +35,7 @@ func startRun(t *testing.T, yaml string, args ...string) *runResult {
 	t.Setenv(paths.EnvIPC, ipctest.Address(t))
 	dir := t.TempDir()
 	path := writeFile(t, dir, "dstate.yaml", yaml)
-	r := &runResult{logDir: filepath.Join(dir, "logs"), stdout: &syncBuffer{}, stderr: &syncBuffer{},
+	r := &runResult{config: path, logDir: filepath.Join(dir, "logs"), stdout: &syncBuffer{}, stderr: &syncBuffer{},
 		sigs: make(chan os.Signal, 2), done: make(chan error, 1)}
 	a := &app{
 		paths:   paths.Host(),
@@ -237,14 +238,7 @@ func TestRunControlledFromCLI(t *testing.T) {
 `, "--quiet")
 	cli := func(args ...string) result {
 		t.Helper()
-		a := &app{paths: paths.Host()}
-		var out, errOut syncBuffer
-		cmd := newRootCmd(a)
-		cmd.SetOut(&out)
-		cmd.SetErr(&errOut)
-		cmd.SetArgs(args)
-		err := cmd.Execute()
-		return result{out.String(), errOut.String(), err}
+		return runCLI(t, args...)
 	}
 	waitStatus := func(want string) {
 		t.Helper()
